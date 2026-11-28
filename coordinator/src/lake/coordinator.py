@@ -54,6 +54,7 @@ class Coordinator:
 
     def invite_devices(self, s: set[DeviceID]) -> None:
         """Invite the discovered devices in s."""
+        
         self._require_initialised()
         assert self.self is not None
 
@@ -83,10 +84,7 @@ class Coordinator:
 
     def load_model(self, file: str, split: int | None = None) -> None:
         """
-        Load a GGUF model across the leader and, optionally, one follower.
-
-        For a two-node POC, split is the number of initial layers assigned to the
-        leader. The follower receives all remaining layers.
+        Load a GGUF model across the leader and follower nodeds.
         """
         self._require_initialised()
         assert self.self is not None
@@ -170,6 +168,7 @@ class Coordinator:
         if not self.initialised:
             raise NotInitialised
 
+    # Remaining methods are considered beyond POC scope and have not yet been implemented.
     def monitor_network(self) -> None:
         """Query every node's health each HEALTH_INTERVAL."""
         raise NotImplementedError

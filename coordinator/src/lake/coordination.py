@@ -13,7 +13,6 @@ CALLER_METADATA_KEY = "lake-device-id"
 
 
 class CoreClient(Protocol):
-    """Operations the leader Coordinator needs from a node's Core."""
 
     def receive_invite(self, leader: DeviceID) -> None:
         """Invite this node to join the leader's Lake network."""
