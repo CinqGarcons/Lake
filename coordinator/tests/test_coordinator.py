@@ -1,0 +1,201 @@
+"""Tests for coordinator lifecycle, invitations, and model allocation."""
+
+import grpc
+import pytest
+
+from lake.coordination import CoreRpcError
+from lake.coordinator import Coordinator, gguf_layer_count
+from lake.errors import NotInitialised, NoValidScheme, Unconfirmed, UnknownDevice
+from lake.types import DevState, NetState, Report, Segment
+
+
+class FakeRpcError(grpc.RpcError):
+    """Unavailable RPC error for transport-failure tests."""
+
+    def code(self):
+        """Return the simulated gRPC status."""
+        return grpc.StatusCode.UNAVAILABLE
+
+    def details(self):
+        """Return the simulated failure details."""
+        return "node unavailable"
+
+
+class FakeCore:
+    """Fake Core client that records coordinator requests."""
+
+    def __init__(self, device, calls, *, fail_invite=False, fail_load=False):
+        self.device = device
+        self.calls = calls
+        self.fail_invite = fail_invite
+        self.fail_load = fail_load
+
+    def receive_invite(self, leader):
+        """Record an invitation and optionally fail it."""
+        self.calls.append((self.device, "invite", leader))
+        if self.fail_invite:
+            raise CoreRpcError("ReceiveInvite", self.device, FakeRpcError())
+
+    def load_partition(self, file, first, last, previous, next_):
+        """Record a partition load and optionally fail it."""
+        self.calls.append((self.device, "load", file, first, last, previous, next_))
+        if self.fail_load:
+            raise CoreRpcError("LoadPartition", self.device, FakeRpcError())
+
+    def release_partition(self):
+        """Record partition release."""
+        self.calls.append((self.device, "release"))
+
+    def report_health(self):
+        """Return a sample health report."""
+        return Report(mem=1024, rate=1.5)
+
+
+def build_coordinator(*, fail_leader_load=False, fail_follower_invite=False):
+    """Construct a coordinator and fake Core clients."""
+    calls = []
+    clients = {
+        "leader": FakeCore("leader", calls, fail_load=fail_leader_load),
+        "follower": FakeCore("follower", calls, fail_invite=fail_follower_invite),
+    }
+    coordinator = Coordinator(clients, layer_count_reader=lambda _: 40)
+    return coordinator, calls
+
+
+def test_init_sets_leader_confirmed_and_model_unloaded():
+    """Initialization sets leader membership and the unloaded state."""
+    coordinator = Coordinator()
+
+    coordinator.init("leader")
+
+    assert coordinator.initialised
+    assert coordinator.self == "leader"
+    assert coordinator.q == NetState.UNLOADED
+    assert coordinator.dev == {"leader": DevState.CONFIRMED}
+
+
+def test_invite_devices_confirms_successful_core_rpc():
+    """A successful invitation RPC confirms the follower."""
+    coordinator, calls = build_coordinator()
+    coordinator.init("leader")
+
+    coordinator.invite_devices({"follower"})
+
+    assert coordinator.dev["follower"] == DevState.CONFIRMED
+    assert ("follower", "invite", "leader") in calls
+
+
+def test_invite_devices_marks_rpc_failure_failed():
+    """A failed invitation RPC marks the follower failed."""
+    coordinator, _ = build_coordinator(fail_follower_invite=True)
+    coordinator.init("leader")
+
+    coordinator.invite_devices({"follower"})
+
+    assert coordinator.dev["follower"] == DevState.FAILED
+
+
+def test_invite_devices_removes_followers_not_selected():
+    """Only devices selected in the latest invitation are eligible for loading."""
+    coordinator, _ = build_coordinator()
+    coordinator.init("leader")
+    coordinator.invite_devices({"follower"})
+
+    coordinator.invite_devices(set())
+
+    assert coordinator.dev == {"leader": DevState.CONFIRMED}
+
+
+def test_invite_devices_requires_initialization_and_configured_client():
+    """Invitations require initialization and a configured Core client."""
+    coordinator = Coordinator()
+
+    with pytest.raises(NotInitialised):
+        coordinator.invite_devices({"follower"})
+
+    coordinator.init("leader")
+    with pytest.raises(UnknownDevice):
+        coordinator.invite_devices({"follower"})
+
+
+def test_load_model_requires_invitation_responses():
+    """Model loading waits until no invitations are pending."""
+    coordinator, _ = build_coordinator()
+    coordinator.init("leader")
+    coordinator.dev["follower"] = DevState.INVITED
+
+    with pytest.raises(Unconfirmed):
+        coordinator.load_model("model.gguf", split=16)
+
+
+def test_load_model_loads_follower_before_leader_and_commits_scheme():
+    """Partitions load downstream-first and the scheme commits on success."""
+    coordinator, calls = build_coordinator()
+    coordinator.init("leader")
+    coordinator.invite_devices({"follower"})
+
+    coordinator.load_model("model.gguf", split=16)
+
+    assert [call[:2] for call in calls if call[1] == "load"] == [
+        ("follower", "load"),
+        ("leader", "load"),
+    ]
+    assert calls[-2:] == [
+        ("follower", "load", "model.gguf", 16, 39, "leader", ""),
+        ("leader", "load", "model.gguf", 0, 15, "", "follower"),
+    ]
+    assert coordinator.p == (
+        Segment("leader", 0, 15),
+        Segment("follower", 16, 39),
+    )
+    assert coordinator.q == NetState.IDLE
+    assert coordinator.file == "model.gguf"
+
+
+def test_load_model_rolls_back_downstream_partition_when_leader_fails():
+    """A failed upstream load releases downstream partitions already loaded."""
+    coordinator, calls = build_coordinator(fail_leader_load=True)
+    coordinator.init("leader")
+    coordinator.invite_devices({"follower"})
+
+    with pytest.raises(NoValidScheme):
+        coordinator.load_model("model.gguf", split=16)
+
+    assert ("follower", "release") in calls
+    assert ("leader", "release") in calls
+    assert coordinator.dev["leader"] == DevState.FAILED
+    assert coordinator.q == NetState.INSUFFICIENT
+    assert coordinator.p == ()
+
+
+@pytest.mark.parametrize("split", [0, 40, 41])
+def test_load_model_rejects_split_outside_layer_range(split):
+    """A cut point must leave at least one layer on both nodes."""
+    coordinator, _ = build_coordinator()
+    coordinator.init("leader")
+    coordinator.invite_devices({"follower"})
+
+    with pytest.raises(NoValidScheme):
+        coordinator.load_model("model.gguf", split=split)
+
+    assert coordinator.q == NetState.INSUFFICIENT
+
+
+def test_gguf_layer_count_reads_expected_metadata(monkeypatch):
+    """The layer-count reader uses llama.block_count metadata."""
+
+    class Field:
+        def contents(self):
+            return 40
+
+    class Reader:
+        def __init__(self, file):
+            assert file == "model.gguf"
+
+        def get_field(self, key):
+            assert key == "llama.block_count"
+            return Field()
+
+    monkeypatch.setattr("lake.coordinator.GGUFReader", Reader)
+
+    assert gguf_layer_count("model.gguf") == 40

@@ -1,0 +1,34 @@
+syntax = "proto3";
+
+package lake.coordination.v1;
+
+service Core {
+  rpc ReceiveInvite(ReceiveInviteRequest) returns (Empty);
+  rpc LoadPartition(LoadPartitionRequest) returns (Empty);
+  rpc ReleasePartition(Empty) returns (Empty);
+  rpc ReportHealth(Empty) returns (ReportHealthResponse);
+}
+
+message Empty {}
+
+message ReceiveInviteRequest {
+  // The receiving Core auto-accepts invitations in the POC.
+  string leader_id = 1;
+}
+
+message LoadPartitionRequest {
+  string file = 1;
+  // Layer bounds are zero-based and inclusive.
+  int32 first_layer = 2;
+  int32 last_layer = 3;
+  // Empty strings indicate that this segment has no neighbour in that direction.
+  string previous_node = 4;
+  string next_node = 5;
+}
+
+message ReportHealthResponse {
+  uint64 free_memory_bytes = 1;
+  double token_rate = 2;
+}
+
+// Leader-only RPCs carry the caller's device ID in `lake-device-id` gRPC metadata.
