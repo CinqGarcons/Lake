@@ -403,8 +403,10 @@ Core (Section~\ref{mis:core}), Partition (Section~\ref{mis:partition}), Inferenc
     S.9.3.
   \item $\mathit{Scheme} = \text{seq of } (\mathit{node}: \mathit{DeviceID},
     \mathit{first}: \mathbb{N}, \mathit{last}: \mathbb{N})$: a split of a model
-    across nodes. Each entry gives a node and the first and last layers it
-    holds, in the order the layers run.
+    across nodes, as in the Partition module (Section~\ref{mis:partition}).
+    Each entry identifies a node and the first and last partition units it
+    holds, in execution order. Partition units are numbered from $1$ as in
+    SRS S.9, and both bounds are inclusive.
   \item $\mathit{Request} = (\mathit{messages}: \text{seq of string},
     \mathit{maxTokens}: \mathbb{N}, \mathit{temperature}: \mathbb{R})$: a chat
     request from an application: the conversation so far,
