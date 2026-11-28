@@ -53,14 +53,14 @@ class FakeCore:
         return Report(mem=1024, rate=1.5)
 
 
-def build_coordinator(*, fail_leader_load=False, fail_follower_invite=False):
+def build_coordinator(*, fail_leader_load=False, fail_follower_invite=False, layer_count=40):
     """Construct a coordinator and fake Core clients."""
     calls = []
     clients = {
         "leader": FakeCore("leader", calls, fail_load=fail_leader_load),
         "follower": FakeCore("follower", calls, fail_invite=fail_follower_invite),
     }
-    coordinator = Coordinator(clients, layer_count_reader=lambda _: 40)
+    coordinator = Coordinator(clients, layer_count_reader=lambda _: layer_count)
     return coordinator, calls
 
 
@@ -155,15 +155,16 @@ def test_load_model_loads_follower_before_leader_and_commits_scheme(
     assert coordinator.file == "model.gguf"
 
 
-def test_load_model_links_single_node_to_itself():
-    """The first and last nodes are the same in a single-node chain."""
-    coordinator, calls = build_coordinator()
+@pytest.mark.parametrize(("layer_count", "last_unit"), [(40, 42), (22, 24)])
+def test_load_model_assigns_all_units_to_single_node(layer_count, last_unit):
+    """A standalone leader receives all units and is its own previous and next neighbour."""
+    coordinator, calls = build_coordinator(layer_count=layer_count)
     coordinator.init("leader")
 
     coordinator.load_model("model.gguf")
 
-    assert calls == [("leader", "load", "model.gguf", 0, 39, "leader", "leader")]
-    assert coordinator.current_scheme == (Segment("leader", 0, 39),)
+    assert calls == [("leader", "load", "model.gguf", 1, last_unit, "leader", "leader")]
+    assert coordinator.current_scheme == (Segment("leader", 1, last_unit),)
     assert coordinator.network_state == NetState.IDLE
 
 

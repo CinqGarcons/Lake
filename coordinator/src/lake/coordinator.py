@@ -102,8 +102,8 @@ class Coordinator:
         """
         Load a GGUF model on the leader and optionally one follower.
 
-        For two nodes, split counts the leader's transformer blocks. Core receives
-        1-based inclusive partition units, with the embedding first and the head last.
+        Core receives 1-based inclusive partition units, with the embedding first
+        and the head last. For two nodes, split counts the leader's transformer blocks.
         """
 
         # Ensure that model and accompanying data are acceptable
@@ -123,6 +123,7 @@ class Coordinator:
         if layer_count < 1:
             self.network_state = NetState.INSUFFICIENT
             raise NoValidScheme("the model must contain at least one layer")
+        total_units = layer_count + 2
 
         followers = sorted(
             device
@@ -138,14 +139,12 @@ class Coordinator:
             if split is not None:
                 self.network_state = NetState.INSUFFICIENT
                 raise NoValidScheme("--split requires one confirmed follower")
-            # Preserve the existing single-node load's zero-based block bounds.
-            scheme = (Segment(self.current_device, 0, layer_count - 1),)
+            scheme = (Segment(self.current_device, 1, total_units),)
         else:
             if split is None or not 1 <= split < layer_count:
                 self.network_state = NetState.INSUFFICIENT
                 raise NoValidScheme(f"split must be between 1 and {layer_count - 1} for this model")
             leader_last = split + 1
-            total_units = layer_count + 2
             scheme = (
                 Segment(self.current_device, 1, leader_last),
                 Segment(followers[0], leader_last + 1, total_units),
