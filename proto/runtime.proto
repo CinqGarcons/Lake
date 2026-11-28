@@ -1,0 +1,79 @@
+// The local control interface of a node's Rust runtime (Inference Engine + Tensor I/O).
+//
+// Core calls every RPC except Generate, on its own node's runtime. The Coordinator calls Generate
+// on the leader's runtime only. Each node's runtime listens on its --runtime address, and only
+// processes on the same machine call it.
+//
+// Sources: MIS of Inference Engine (load, unload, start, stop, endRequest, report), the
+// "Core & Coordinator POC" plan (Load, SetNeighbours, Start, Stop, Unload, Metrics, Generate),
+// and coordination.proto for style and the Report fields.
+
+syntax = "proto3";
+
+package lake.runtime.v1;
+
+service Runtime {
+  // Load layers first_layer..last_layer (1-based, inclusive) of a GGUF file. Replaces any
+  // loaded partition. MIS load. Fails if the runtime is running.
+  rpc Load(LoadRequest) returns (Empty);
+
+  // Set the Tensor I/O addresses of the previous and next stages. MIS Tensor I/O connect.
+  rpc SetNeighbours(SetNeighboursRequest) returns (Empty);
+
+  // Connect to the next stage and start taking steps from Tensor I/O. MIS start.
+  rpc Start(Empty) returns (Empty);
+
+  // Stop taking steps and disconnect. MIS stop.
+  rpc Stop(Empty) returns (Empty);
+
+  // Free the loaded partition. MIS unload. Fails if the runtime is running.
+  rpc Unload(Empty) returns (Empty);
+
+  // Free a finished request's KV cache on this node. MIS endRequest.
+  rpc EndRequest(EndRequestRequest) returns (Empty);
+
+  // Free memory and throughput, for Core's report_health. MIS report.
+  rpc Metrics(Empty) returns (MetricsResponse);
+
+  // Leader only. The Coordinator sends a request's prompt token IDs, then each sampled token
+  // back in as the next input. The runtime streams back each token the last stage samples.
+  rpc Generate(stream GenerateRequest) returns (stream GenerateResponse);
+}
+
+message Empty {}
+
+message LoadRequest {
+  string file = 1;
+  int32 first_layer = 2;
+  int32 last_layer = 3;
+}
+
+message SetNeighboursRequest {
+  // Tensor I/O addresses as "IP:port" (e.g. "192.168.1.20:50072"), not device IDs or hostnames.
+  string previous_addr = 1;
+  string next_addr = 2;
+}
+
+message EndRequestRequest {
+  string request_id = 1;
+}
+
+message MetricsResponse {
+  // Same fields as coordination.proto's ReportHealthResponse (MIS Report).
+  uint64 free_memory_bytes = 1;
+  double token_rate = 2;
+}
+
+message GenerateRequest {
+  string request_id = 1;
+  // The whole prompt on the first message, then one sampled token per message.
+  repeated int32 token_ids = 2;
+  double temperature = 3;
+}
+
+message GenerateResponse {
+  string request_id = 1;
+  int32 token_id = 2;
+  // Time each stage spent computing this token, in pipeline order, in milliseconds.
+  repeated double stage_compute_ms = 3;
+}
