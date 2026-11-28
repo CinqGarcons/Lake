@@ -99,7 +99,12 @@ class Coordinator:
                 self.device_dict[device] = DevState.CONFIRMED
 
     def load_model(self, file: str, split: int | None = None) -> None:
-        """Load a GGUF model across the leader and follower nodes."""
+        """
+        Load a GGUF model on the leader and optionally one follower.
+
+        For two nodes, split counts the leader's transformer blocks. Core receives
+        1-based inclusive partition units, with the embedding first and the head last.
+        """
 
         # Ensure that model and accompanying data are acceptable
         self._require_initialised()
@@ -133,16 +138,23 @@ class Coordinator:
             if split is not None:
                 self.network_state = NetState.INSUFFICIENT
                 raise NoValidScheme("--split requires one confirmed follower")
+            # Preserve the existing single-node load's zero-based block bounds.
             scheme = (Segment(self.current_device, 0, layer_count - 1),)
         else:
             if split is None or not 1 <= split < layer_count:
                 self.network_state = NetState.INSUFFICIENT
                 raise NoValidScheme(f"split must be between 1 and {layer_count - 1} for this model")
-            follower = followers[0]
+            leader_last = split + 1
+            total_units = layer_count + 2
             scheme = (
-                Segment(self.current_device, 0, split - 1),
-                Segment(follower, split, layer_count - 1),
+                Segment(self.current_device, 1, leader_last),
+                Segment(followers[0], leader_last + 1, total_units),
             )
+            try:
+                check_scheme(scheme, total_units)
+            except NoValidScheme:
+                self.network_state = NetState.INSUFFICIENT
+                raise
 
         missing_clients = {segment.node for segment in scheme}.difference(self.core_clients)
         if missing_clients:
