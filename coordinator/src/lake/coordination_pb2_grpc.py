@@ -3,7 +3,7 @@
 import grpc
 import warnings
 
-from lake import coordination_pb2 as lake_dot_coordination__pb2
+from lake import coordination_pb2 as coordination__pb2
 
 GRPC_GENERATED_VERSION = '1.85.4'
 GRPC_VERSION = grpc.__version__
@@ -18,7 +18,7 @@ except ImportError:
 if _version_not_supported:
     raise RuntimeError(
         f'The grpc package installed is at version {GRPC_VERSION},'
-        + ' but the generated code in lake/coordination_pb2_grpc.py depends on'
+        + ' but the generated code in coordination_pb2_grpc.py depends on'
         + f' grpcio>={GRPC_GENERATED_VERSION}.'
         + f' Please upgrade your grpc module to grpcio>={GRPC_GENERATED_VERSION}'
         + f' or downgrade your generated code using grpcio-tools<={GRPC_VERSION}.'
@@ -36,23 +36,23 @@ class CoreStub:
         """
         self.ReceiveInvite = channel.unary_unary(
                 '/lake.coordination.v1.Core/ReceiveInvite',
-                request_serializer=lake_dot_coordination__pb2.ReceiveInviteRequest.SerializeToString,
-                response_deserializer=lake_dot_coordination__pb2.Empty.FromString,
+                request_serializer=coordination__pb2.ReceiveInviteRequest.SerializeToString,
+                response_deserializer=coordination__pb2.Empty.FromString,
                 _registered_method=True)
         self.LoadPartition = channel.unary_unary(
                 '/lake.coordination.v1.Core/LoadPartition',
-                request_serializer=lake_dot_coordination__pb2.LoadPartitionRequest.SerializeToString,
-                response_deserializer=lake_dot_coordination__pb2.Empty.FromString,
+                request_serializer=coordination__pb2.LoadPartitionRequest.SerializeToString,
+                response_deserializer=coordination__pb2.Empty.FromString,
                 _registered_method=True)
         self.ReleasePartition = channel.unary_unary(
                 '/lake.coordination.v1.Core/ReleasePartition',
-                request_serializer=lake_dot_coordination__pb2.Empty.SerializeToString,
-                response_deserializer=lake_dot_coordination__pb2.Empty.FromString,
+                request_serializer=coordination__pb2.Empty.SerializeToString,
+                response_deserializer=coordination__pb2.Empty.FromString,
                 _registered_method=True)
         self.ReportHealth = channel.unary_unary(
                 '/lake.coordination.v1.Core/ReportHealth',
-                request_serializer=lake_dot_coordination__pb2.Empty.SerializeToString,
-                response_deserializer=lake_dot_coordination__pb2.ReportHealthResponse.FromString,
+                request_serializer=coordination__pb2.Empty.SerializeToString,
+                response_deserializer=coordination__pb2.ReportHealthResponse.FromString,
                 _registered_method=True)
 
 
@@ -88,23 +88,23 @@ def add_CoreServicer_to_server(servicer, server):
     rpc_method_handlers = {
             'ReceiveInvite': grpc.unary_unary_rpc_method_handler(
                     servicer.ReceiveInvite,
-                    request_deserializer=lake_dot_coordination__pb2.ReceiveInviteRequest.FromString,
-                    response_serializer=lake_dot_coordination__pb2.Empty.SerializeToString,
+                    request_deserializer=coordination__pb2.ReceiveInviteRequest.FromString,
+                    response_serializer=coordination__pb2.Empty.SerializeToString,
             ),
             'LoadPartition': grpc.unary_unary_rpc_method_handler(
                     servicer.LoadPartition,
-                    request_deserializer=lake_dot_coordination__pb2.LoadPartitionRequest.FromString,
-                    response_serializer=lake_dot_coordination__pb2.Empty.SerializeToString,
+                    request_deserializer=coordination__pb2.LoadPartitionRequest.FromString,
+                    response_serializer=coordination__pb2.Empty.SerializeToString,
             ),
             'ReleasePartition': grpc.unary_unary_rpc_method_handler(
                     servicer.ReleasePartition,
-                    request_deserializer=lake_dot_coordination__pb2.Empty.FromString,
-                    response_serializer=lake_dot_coordination__pb2.Empty.SerializeToString,
+                    request_deserializer=coordination__pb2.Empty.FromString,
+                    response_serializer=coordination__pb2.Empty.SerializeToString,
             ),
             'ReportHealth': grpc.unary_unary_rpc_method_handler(
                     servicer.ReportHealth,
-                    request_deserializer=lake_dot_coordination__pb2.Empty.FromString,
-                    response_serializer=lake_dot_coordination__pb2.ReportHealthResponse.SerializeToString,
+                    request_deserializer=coordination__pb2.Empty.FromString,
+                    response_serializer=coordination__pb2.ReportHealthResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -132,8 +132,8 @@ class Core:
             request,
             target,
             '/lake.coordination.v1.Core/ReceiveInvite',
-            lake_dot_coordination__pb2.ReceiveInviteRequest.SerializeToString,
-            lake_dot_coordination__pb2.Empty.FromString,
+            coordination__pb2.ReceiveInviteRequest.SerializeToString,
+            coordination__pb2.Empty.FromString,
             options,
             channel_credentials,
             insecure,
@@ -159,8 +159,8 @@ class Core:
             request,
             target,
             '/lake.coordination.v1.Core/LoadPartition',
-            lake_dot_coordination__pb2.LoadPartitionRequest.SerializeToString,
-            lake_dot_coordination__pb2.Empty.FromString,
+            coordination__pb2.LoadPartitionRequest.SerializeToString,
+            coordination__pb2.Empty.FromString,
             options,
             channel_credentials,
             insecure,
@@ -186,8 +186,8 @@ class Core:
             request,
             target,
             '/lake.coordination.v1.Core/ReleasePartition',
-            lake_dot_coordination__pb2.Empty.SerializeToString,
-            lake_dot_coordination__pb2.Empty.FromString,
+            coordination__pb2.Empty.SerializeToString,
+            coordination__pb2.Empty.FromString,
             options,
             channel_credentials,
             insecure,
@@ -213,8 +213,8 @@ class Core:
             request,
             target,
             '/lake.coordination.v1.Core/ReportHealth',
-            lake_dot_coordination__pb2.Empty.SerializeToString,
-            lake_dot_coordination__pb2.ReportHealthResponse.FromString,
+            coordination__pb2.Empty.SerializeToString,
+            coordination__pb2.ReportHealthResponse.FromString,
             options,
             channel_credentials,
             insecure,

@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import grpc
 
 from lake import coordination_pb2, coordination_pb2_grpc
-from lake.coordination import CALLER_METADATA_KEY, GrpcCoreClient
+from lake.coordination_service import CALLER_METADATA_KEY, GrpcCoreClient
 from lake.types import Report
 
 

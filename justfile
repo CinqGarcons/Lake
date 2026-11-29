@@ -13,16 +13,20 @@ build-runtime:
 	cargo build --workspace --release
 
 [working-directory: 'coordinator']
-build-coordinator:
+build-coordinator: generate-coordinator-proto
 	uv sync
 
 [working-directory: 'coordinator']
-run-coordinator:
+run-coordinator: generate-coordinator-proto
 	uv run lake
 
 [working-directory: 'runtime']
 run-runtime:
 	cargo run --release
+
+[working-directory: 'coordinator']
+generate-coordinator-proto:
+	uv run python scripts/generate_proto.py
 
 test: test-runtime test-coordinator
 
@@ -31,7 +35,7 @@ test-runtime:
 	cargo test --workspace
 
 [working-directory: 'coordinator']
-test-coordinator:
+test-coordinator: generate-coordinator-proto
 	uv run pytest .
 
 lint: lint-runtime lint-coordinator
@@ -47,7 +51,7 @@ lint-runtime:
 	cargo clippy --workspace --all-targets --fix --allow-dirty
 
 [working-directory: 'coordinator']
-lint-coordinator:
+lint-coordinator: generate-coordinator-proto
 	uv run ruff format .
 	uv run ruff check --fix
 
@@ -64,7 +68,7 @@ check-runtime:
 	cargo clippy --workspace --all-targets
 
 [working-directory: 'coordinator']
-check-coordinator:
+check-coordinator: generate-coordinator-proto
 	uv run ruff format . --check
 	uv run ruff check
 

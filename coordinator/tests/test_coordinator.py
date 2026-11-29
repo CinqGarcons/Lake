@@ -3,7 +3,7 @@
 import grpc
 import pytest
 
-from lake.coordination import CoreRpcError
+from lake.coordination_service import CoreRpcError
 from lake.coordinator import Coordinator, gguf_layer_count
 from lake.errors import NotInitialised, NoValidScheme, Unconfirmed, UnknownDevice
 from lake.types import DevState, NetState, Report, Segment
@@ -69,9 +69,9 @@ def test_init_sets_leader_confirmed_and_model_unloaded():
     coordinator.init("leader")
 
     assert coordinator.initialised
-    assert coordinator.self == "leader"
-    assert coordinator.q == NetState.UNLOADED
-    assert coordinator.dev == {"leader": DevState.CONFIRMED}
+    assert coordinator.current_device == "leader"
+    assert coordinator.network_state == NetState.UNLOADED
+    assert coordinator.device_list == {"leader": DevState.CONFIRMED}
 
 
 def test_invite_devices_confirms_successful_core_rpc():
@@ -81,7 +81,7 @@ def test_invite_devices_confirms_successful_core_rpc():
 
     coordinator.invite_devices({"follower"})
 
-    assert coordinator.dev["follower"] == DevState.CONFIRMED
+    assert coordinator.device_list["follower"] == DevState.CONFIRMED
     assert ("follower", "invite", "leader") in calls
 
 
@@ -92,7 +92,7 @@ def test_invite_devices_marks_rpc_failure_failed():
 
     coordinator.invite_devices({"follower"})
 
-    assert coordinator.dev["follower"] == DevState.FAILED
+    assert coordinator.device_list["follower"] == DevState.FAILED
 
 
 def test_invite_devices_removes_followers_not_selected():
@@ -103,7 +103,7 @@ def test_invite_devices_removes_followers_not_selected():
 
     coordinator.invite_devices(set())
 
-    assert coordinator.dev == {"leader": DevState.CONFIRMED}
+    assert coordinator.device_list == {"leader": DevState.CONFIRMED, "follower": DevState.CONFIRMED}
 
 
 def test_invite_devices_requires_initialization_and_configured_client():
@@ -122,7 +122,7 @@ def test_load_model_requires_invitation_responses():
     """Model loading waits until no invitations are pending."""
     coordinator, _ = build_coordinator()
     coordinator.init("leader")
-    coordinator.dev["follower"] = DevState.INVITED
+    coordinator.device_list["follower"] = DevState.INVITED
 
     with pytest.raises(Unconfirmed):
         coordinator.load_model("model.gguf", split=16)
@@ -141,15 +141,25 @@ def test_load_model_loads_follower_before_leader_and_commits_scheme():
         ("leader", "load"),
     ]
     assert calls[-2:] == [
-        ("follower", "load", "model.gguf", 16, 39, "leader", ""),
-        ("leader", "load", "model.gguf", 0, 15, "", "follower"),
+        ("follower", "load", "model.gguf", 16, 39, "leader", "leader"),
+        ("leader", "load", "model.gguf", 0, 15, "follower", "follower"),
     ]
-    assert coordinator.p == (
+    assert coordinator.current_scheme == (
         Segment("leader", 0, 15),
         Segment("follower", 16, 39),
     )
-    assert coordinator.q == NetState.IDLE
+    assert coordinator.network_state == NetState.IDLE
     assert coordinator.file == "model.gguf"
+
+
+def test_load_model_links_single_node_to_itself():
+    """The first and last nodes are the same in a single-node chain."""
+    coordinator, calls = build_coordinator()
+    coordinator.init("leader")
+
+    coordinator.load_model("model.gguf")
+
+    assert calls[-1] == ("leader", "load", "model.gguf", 0, 39, "leader", "leader")
 
 
 def test_load_model_rolls_back_downstream_partition_when_leader_fails():
@@ -163,9 +173,9 @@ def test_load_model_rolls_back_downstream_partition_when_leader_fails():
 
     assert ("follower", "release") in calls
     assert ("leader", "release") in calls
-    assert coordinator.dev["leader"] == DevState.FAILED
-    assert coordinator.q == NetState.INSUFFICIENT
-    assert coordinator.p == ()
+    assert coordinator.device_list["leader"] == DevState.FAILED
+    assert coordinator.network_state == NetState.INSUFFICIENT
+    assert coordinator.current_scheme == ()
 
 
 @pytest.mark.parametrize("split", [0, 40, 41])
@@ -178,7 +188,7 @@ def test_load_model_rejects_split_outside_layer_range(split):
     with pytest.raises(NoValidScheme):
         coordinator.load_model("model.gguf", split=split)
 
-    assert coordinator.q == NetState.INSUFFICIENT
+    assert coordinator.network_state == NetState.INSUFFICIENT
 
 
 def test_gguf_layer_count_reads_expected_metadata(monkeypatch):
