@@ -53,14 +53,14 @@ class FakeCore:
         return Report(mem=1024, rate=1.5)
 
 
-def build_coordinator(*, fail_leader_load=False, fail_follower_invite=False):
+def build_coordinator(*, fail_leader_load=False, fail_follower_invite=False, layer_count=40):
     """Construct a coordinator and fake Core clients."""
     calls = []
     clients = {
         "leader": FakeCore("leader", calls, fail_load=fail_leader_load),
         "follower": FakeCore("follower", calls, fail_invite=fail_follower_invite),
     }
-    coordinator = Coordinator(clients, layer_count_reader=lambda _: 40)
+    coordinator = Coordinator(clients, layer_count_reader=lambda _: layer_count)
     return coordinator, calls
 
 
@@ -130,38 +130,42 @@ def test_load_model_requires_invitation_responses():
         coordinator.load_model("model.gguf", split=16)
 
 
-def test_load_model_loads_follower_before_leader_and_commits_scheme():
+@pytest.mark.parametrize(
+    ("split", "leader_last", "follower_first"), [(1, 2, 3), (16, 17, 18), (39, 40, 41)]
+)
+def test_load_model_loads_follower_before_leader_and_commits_scheme(
+    split, leader_last, follower_first
+):
     """Partitions load downstream-first and the scheme commits on success."""
     coordinator, calls = build_coordinator()
     coordinator.init("leader")
     coordinator.invite_devices({"follower"})
 
-    coordinator.load_model("model.gguf", split=16)
+    coordinator.load_model("model.gguf", split=split)
 
-    assert [call[:2] for call in calls if call[1] == "load"] == [
-        ("follower", "load"),
-        ("leader", "load"),
-    ]
-    assert calls[-2:] == [
-        ("follower", "load", "model.gguf", 16, 39, "leader", "leader"),
-        ("leader", "load", "model.gguf", 0, 15, "follower", "follower"),
+    assert [call for call in calls if call[1] == "load"] == [
+        ("follower", "load", "model.gguf", follower_first, 42, "leader", "leader"),
+        ("leader", "load", "model.gguf", 1, leader_last, "follower", "follower"),
     ]
     assert coordinator.current_scheme == (
-        Segment("leader", 0, 15),
-        Segment("follower", 16, 39),
+        Segment("leader", 1, leader_last),
+        Segment("follower", follower_first, 42),
     )
     assert coordinator.network_state == NetState.IDLE
     assert coordinator.file == "model.gguf"
 
 
-def test_load_model_links_single_node_to_itself():
-    """The first and last nodes are the same in a single-node chain."""
-    coordinator, calls = build_coordinator()
+@pytest.mark.parametrize(("layer_count", "last_unit"), [(40, 42), (22, 24)])
+def test_load_model_assigns_all_units_to_single_node(layer_count, last_unit):
+    """A standalone leader receives all units and is its own previous and next neighbour."""
+    coordinator, calls = build_coordinator(layer_count=layer_count)
     coordinator.init("leader")
 
     coordinator.load_model("model.gguf")
 
-    assert calls[-1] == ("leader", "load", "model.gguf", 0, 39, "leader", "leader")
+    assert calls == [("leader", "load", "model.gguf", 1, last_unit, "leader", "leader")]
+    assert coordinator.current_scheme == (Segment("leader", 1, last_unit),)
+    assert coordinator.network_state == NetState.IDLE
 
 
 def test_load_model_rolls_back_downstream_partition_when_leader_fails():
@@ -173,23 +177,29 @@ def test_load_model_rolls_back_downstream_partition_when_leader_fails():
     with pytest.raises(NoValidScheme):
         coordinator.load_model("model.gguf", split=16)
 
-    assert ("follower", "release") in calls
-    assert ("leader", "release") in calls
+    assert calls[1:] == [
+        ("follower", "load", "model.gguf", 18, 42, "leader", "leader"),
+        ("leader", "load", "model.gguf", 1, 17, "follower", "follower"),
+        ("leader", "release"),
+        ("follower", "release"),
+    ]
     assert coordinator.device_dict["leader"] == DevState.FAILED
     assert coordinator.network_state == NetState.INSUFFICIENT
     assert coordinator.current_scheme == ()
 
 
-@pytest.mark.parametrize("split", [0, 40, 41])
+@pytest.mark.parametrize("split", [None, -1, 0, 40, 41])
 def test_load_model_rejects_split_outside_layer_range(split):
     """A cut point must leave at least one layer on both nodes."""
-    coordinator, _ = build_coordinator()
+    coordinator, calls = build_coordinator()
     coordinator.init("leader")
     coordinator.invite_devices({"follower"})
 
     with pytest.raises(NoValidScheme):
         coordinator.load_model("model.gguf", split=split)
 
+    assert calls == [("follower", "invite", "leader")]
+    assert coordinator.next_scheme == ()
     assert coordinator.network_state == NetState.INSUFFICIENT
 
 

@@ -99,7 +99,12 @@ class Coordinator:
                 self.device_dict[device] = DevState.CONFIRMED
 
     def load_model(self, file: str, split: int | None = None) -> None:
-        """Load a GGUF model across the leader and follower nodes."""
+        """
+        Load a GGUF model on the leader and optionally one follower.
+
+        Core receives 1-based inclusive partition units, with the embedding first
+        and the head last. For two nodes, split counts the leader's transformer blocks.
+        """
 
         # Ensure that model and accompanying data are acceptable
         self._require_initialised()
@@ -118,6 +123,8 @@ class Coordinator:
         if layer_count < 1:
             self.network_state = NetState.INSUFFICIENT
             raise NoValidScheme("the model must contain at least one layer")
+        # Count the input embedding and output head as one unit each.
+        total_units = layer_count + 2
 
         followers = sorted(
             device
@@ -133,16 +140,21 @@ class Coordinator:
             if split is not None:
                 self.network_state = NetState.INSUFFICIENT
                 raise NoValidScheme("--split requires one confirmed follower")
-            scheme = (Segment(self.current_device, 0, layer_count - 1),)
+            scheme = (Segment(self.current_device, 1, total_units),)
         else:
             if split is None or not 1 <= split < layer_count:
                 self.network_state = NetState.INSUFFICIENT
                 raise NoValidScheme(f"split must be between 1 and {layer_count - 1} for this model")
-            follower = followers[0]
+            leader_last = split + 1
             scheme = (
-                Segment(self.current_device, 0, split - 1),
-                Segment(follower, split, layer_count - 1),
+                Segment(self.current_device, 1, leader_last),
+                Segment(followers[0], leader_last + 1, total_units),
             )
+            try:
+                check_scheme(scheme, total_units)
+            except NoValidScheme:
+                self.network_state = NetState.INSUFFICIENT
+                raise
 
         missing_clients = {segment.node for segment in scheme}.difference(self.core_clients)
         if missing_clients:
