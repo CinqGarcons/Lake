@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterator, Mapping
 
 from gguf import GGUFReader
 
+from lake.scheme import check_scheme
 from lake.coordination_service import CoreClient, CoreRpcError
 from lake.errors import NotInitialised, NoValidScheme, Unconfirmed, UnknownDevice
 from lake.types import DeviceID, DevState, NetState, Report, Request, Scheme, Segment
@@ -23,6 +24,25 @@ def gguf_layer_count(file: str) -> int:
     if not isinstance(count, int) or count < 1:
         raise ValueError(f"{file!r} has an invalid llama.block_count value")
     return count
+
+
+def handoff_poc_partitions(
+    file: str,
+    p: Scheme,
+    n: int,
+    load_partition: Callable[[DeviceID, str, int, int, DeviceID, DeviceID], None],
+) -> None:
+    """
+    Validate the full scheme, then call load_partition once per node in execution order.
+
+    The callable takes the recipient ID followed by the arguments to Core.load_partition.
+    The first node sends activations to the last, which feeds tokens back to the first,
+    so each node's previous and next neighbours are the same peer.
+    """
+    check_scheme(p, n)
+    first, last = p
+    load_partition(first.node, file, first.first, first.last, last.node, last.node)
+    load_partition(last.node, file, last.first, last.last, first.node, first.node)
 
 
 class Coordinator:

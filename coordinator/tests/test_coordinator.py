@@ -2,9 +2,10 @@
 
 import grpc
 import pytest
+from unittest.mock import Mock, call
 
 from lake.coordination_service import CoreRpcError
-from lake.coordinator import Coordinator, gguf_layer_count
+from lake.coordinator import Coordinator, gguf_layer_count, handoff_poc_partitions
 from lake.errors import NotInitialised, NoValidScheme, Unconfirmed, UnknownDevice
 from lake.types import DevState, NetState, Report, Segment
 
@@ -209,3 +210,27 @@ def test_gguf_layer_count_reads_expected_metadata(monkeypatch):
     monkeypatch.setattr("lake.coordinator.GGUFReader", Reader)
 
     assert gguf_layer_count("model.gguf") == 40
+
+def test_handoff_loads_each_nodes_own_partition():
+    """Send each recipient its inclusive range and the other node as both neighbours."""
+    file = "models/demo.gguf"
+    scheme = (Segment("node-b", 1, 3), Segment("node-a", 4, 10))
+    load_partition = Mock()
+
+    handoff_poc_partitions(file, scheme, 10, load_partition)
+
+    assert load_partition.call_args_list == [
+        call("node-b", file, 1, 3, "node-a", "node-a"),
+        call("node-a", file, 4, 10, "node-b", "node-b"),
+    ]
+
+
+def test_handoff_rejects_invalid_scheme_before_loading():
+    """A gap in the second segment prevents even the first node from receiving a call."""
+    scheme = (Segment("node-b", 1, 3), Segment("node-a", 5, 10))
+    load_partition = Mock()
+
+    with pytest.raises(NoValidScheme):
+        handoff_poc_partitions("models/demo.gguf", scheme, 10, load_partition)
+
+    load_partition.assert_not_called()
