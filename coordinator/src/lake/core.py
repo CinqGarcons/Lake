@@ -45,6 +45,22 @@ from lake.types import CoreStatus, DeviceID, MemberState, Report
 LEADER_TIMEOUT = 30.0
 """Seconds without a call from the leader after which a node assumes the leader has failed."""
 
+TENSOR_IO_PORT_OFFSET = 20
+"""
+How far a node's Tensor I/O port is above its Core port, on the same host.
+
+The leader only knows each node's Core address (its device ID), but the runtimes exchange tensors
+over Tensor I/O, which listens on a different port. For the proof of concept, every node's runtime
+is started with its Tensor I/O on its Core port plus this offset, so Core can work the address out:
+Core 127.0.0.1:50052 means Tensor I/O 127.0.0.1:50072.
+"""
+
+
+def tensor_io_address(device_id: DeviceID) -> str:
+    """Return the Tensor I/O address of the node whose Core listens on device_id ("IP:port")."""
+    host, port = device_id.rsplit(":", 1)
+    return f"{host}:{int(port) + TENSOR_IO_PORT_OFFSET}"
+
 
 class Runtime(Protocol):
     """
@@ -58,8 +74,12 @@ class Runtime(Protocol):
     def load(self, model_file: str, first_unit: int, last_unit: int) -> None:
         """Read units first_unit to last_unit (inclusive) of the GGUF model_file into memory."""
 
-    def set_neighbours(self, previous_node: DeviceID, next_node: DeviceID) -> None:
-        """Set the node that sends this node its input, and the node it sends its output to."""
+    def set_neighbours(self, previous_address: str, next_address: str) -> None:
+        """
+        Set the Tensor I/O addresses ("IP:port") of the neighbouring nodes.
+
+        previous_address sends this node its input, and next_address receives its output.
+        """
 
     def start(self) -> None:
         """Start running the loaded partition on incoming requests."""
@@ -195,7 +215,9 @@ class Core:
             self._unload_partition()
             try:
                 self.runtime.load(model_file, first_unit, last_unit)
-                self.runtime.set_neighbours(previous_node, next_node)
+                self.runtime.set_neighbours(
+                    tensor_io_address(previous_node), tensor_io_address(next_node)
+                )
                 self.runtime.start()
             except Exception as error:
                 # Free whatever was loaded before the failure. A second error here would only

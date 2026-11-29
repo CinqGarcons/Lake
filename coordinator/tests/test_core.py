@@ -61,12 +61,17 @@ def test_invite_from_another_leader_is_busy(member):
 
 
 def test_load_partition_runs_the_runtime(member, runtime):
-    """Loading loads the assigned units, sets the neighbours, then starts the runtime."""
-    member.load_partition(LEADER, "m.gguf", 1, 13, OTHER, OTHER)
+    """
+    Loading loads the assigned units, sets the neighbours, then starts the runtime.
+
+    The neighbours are given as Core addresses, and the runtime gets their Tensor I/O addresses:
+    the same host, at the Core port plus TENSOR_IO_PORT_OFFSET (20).
+    """
+    member.load_partition(LEADER, "m.gguf", 1, 13, "10.0.0.1:50051", "10.0.0.2:50052")
 
     assert runtime.mock_calls == [
         call.load("m.gguf", 1, 13),
-        call.set_neighbours(OTHER, OTHER),
+        call.set_neighbours("10.0.0.1:50071", "10.0.0.2:50072"),
         call.start(),
     ]
     assert member.get_status() == CoreStatus(MemberState.LOADED, LEADER, 1, 13)
