@@ -123,6 +123,7 @@ class Coordinator:
         if layer_count < 1:
             self.network_state = NetState.INSUFFICIENT
             raise NoValidScheme("the model must contain at least one layer")
+        # Count the input embedding and output head as one unit each.
         total_units = layer_count + 2
 
         followers = sorted(
