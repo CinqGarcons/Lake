@@ -22,7 +22,12 @@ module-name = "lake"
 lake = "lake.cli:main"
 
 [dependency-groups]
-dev = ["pytest", "ruff"]
+dev = ["pyright", "pytest", "ruff"]
+
+[tool.pyright]
+include = ["src", "tests"]
+venvPath = "."
+venv = ".venv"
 
 [tool.ruff]
 line-length = 100
