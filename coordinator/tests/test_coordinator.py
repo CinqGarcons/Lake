@@ -1,8 +1,9 @@
 """Tests for coordinator lifecycle, invitations, and model allocation."""
 
+from unittest.mock import Mock, call
+
 import grpc
 import pytest
-from unittest.mock import Mock, call
 
 from lake.coordination_service import CoreRpcError
 from lake.coordinator import Coordinator, gguf_layer_count, handoff_poc_partitions
@@ -210,6 +211,7 @@ def test_gguf_layer_count_reads_expected_metadata(monkeypatch):
     monkeypatch.setattr("lake.coordinator.GGUFReader", Reader)
 
     assert gguf_layer_count("model.gguf") == 40
+
 
 def test_handoff_loads_each_nodes_own_partition():
     """Send each recipient its inclusive range and the other node as both neighbours."""

@@ -5,9 +5,9 @@ from collections.abc import Callable, Iterator, Mapping
 
 from gguf import GGUFReader
 
-from lake.scheme import check_scheme
 from lake.coordination_service import CoreClient, CoreRpcError
 from lake.errors import NotInitialised, NoValidScheme, Unconfirmed, UnknownDevice
+from lake.scheme import check_scheme
 from lake.types import DeviceID, DevState, NetState, Report, Request, Scheme, Segment
 
 logger = logging.getLogger(__name__)
