@@ -108,10 +108,6 @@ impl Buffer {
     }
 
     /// Fill the whole buffer with zeros.
-    #[expect(
-        dead_code,
-        reason = "used by Model::forward and KvCache, which come in the next PR"
-    )]
     pub(crate) fn clear(&self) {
         // SAFETY: raw is a live buffer owned by self.
         unsafe { ffi::ggml_backend_buffer_clear(self.raw.as_ptr(), 0) };
@@ -122,5 +118,46 @@ impl Drop for Buffer {
     fn drop(&mut self) {
         // SAFETY: raw came from ggml_backend_alloc_ctx_tensors and is freed only here, once.
         unsafe { ffi::ggml_backend_buffer_free(self.raw.as_ptr()) };
+    }
+}
+
+/// Allocates memory for the intermediate tensors of a compute graph.
+pub(crate) struct GraphAllocator {
+    raw: NonNull<ffi::ggml_gallocr>,
+}
+
+impl GraphAllocator {
+    /// An allocator that places graph tensors in `backend`'s default memory.
+    pub(crate) fn new(backend: &Backend) -> Result<Self> {
+        // SAFETY: backend is live; the buffer type it returns lives as long as the backend.
+        let raw = unsafe {
+            ffi::ggml_gallocr_new(ffi::ggml_backend_get_default_buffer_type(backend.as_ptr()))
+        };
+        let Some(raw) = NonNull::new(raw) else {
+            bail!("ggml could not create a graph allocator");
+        };
+        Ok(Self { raw })
+    }
+
+    /// Give every tensor in `graph` a place in memory.
+    ///
+    /// # Safety
+    ///
+    /// `graph` must point to a live `ggml_cgraph`: one built in a ggml context that the caller
+    /// still holds (not freed), whose tensors were all created in live contexts.
+    pub(crate) unsafe fn alloc_graph(&self, graph: *mut ffi::ggml_cgraph) -> Result<()> {
+        // SAFETY: raw is live (owned by self) and the caller guarantees `graph` is live (see
+        // `# Safety`).
+        if !unsafe { ffi::ggml_gallocr_alloc_graph(self.raw.as_ptr(), graph) } {
+            bail!("ggml could not allocate memory for the compute graph");
+        }
+        Ok(())
+    }
+}
+
+impl Drop for GraphAllocator {
+    fn drop(&mut self) {
+        // SAFETY: raw came from ggml_gallocr_new and is freed only here, once.
+        unsafe { ffi::ggml_gallocr_free(self.raw.as_ptr()) };
     }
 }

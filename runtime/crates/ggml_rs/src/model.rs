@@ -130,10 +130,6 @@ const LAYER_TENSORS: [&str; 9] = [
 
 /// Pointers to one layer's weights. They point into [`Model`]'s context, so they're only valid
 /// while the `Model` is alive; that's why this type never leaves the crate.
-#[expect(
-    dead_code,
-    reason = "used by Model::forward and KvCache, which come in the next PR"
-)]
 pub(crate) struct LayerWeights {
     pub attn_norm: *mut ffi::ggml_tensor,
     pub wq: *mut ffi::ggml_tensor,
@@ -153,31 +149,15 @@ pub struct Model {
     pub(crate) first: u32,
     pub(crate) last: u32,
     /// Token embedding table (first node) / output head (last node).
-    #[expect(
-        dead_code,
-        reason = "used by Model::forward and KvCache, which come in the next PR"
-    )]
     pub(crate) tok_embd: Option<*mut ffi::ggml_tensor>,
     /// Final RMS norm weight (last node only).
-    #[expect(
-        dead_code,
-        reason = "used by Model::forward and KvCache, which come in the next PR"
-    )]
     pub(crate) output_norm: Option<*mut ffi::ggml_tensor>,
-    #[expect(
-        dead_code,
-        reason = "used by Model::forward and KvCache, which come in the next PR"
-    )]
     pub(crate) layers: Vec<LayerWeights>,
     loaded: Vec<String>,
     // Rust drops fields in the order they're declared: the weight memory and the tensor
     // descriptions go first, then the backend they belong to.
     weights_buf: Buffer,
     _ctx: Context,
-    #[expect(
-        dead_code,
-        reason = "used by Model::forward and KvCache, which come in the next PR"
-    )]
     pub(crate) backend: Backend,
 }
 
@@ -309,6 +289,12 @@ impl Model {
     pub fn weights_bytes(&self) -> usize {
         self.weights_buf.size()
     }
+
+    /// Create an empty KV cache for one request, with room for `n_ctx` tokens.
+    #[inline]
+    pub fn new_cache(&self, n_ctx: u32) -> Result<KvCache> {
+        KvCache::new(self, n_ctx)
+    }
 }
 
 fn get_tensor(ctx: &Context, name: &str) -> Result<*mut ffi::ggml_tensor> {
@@ -323,6 +309,90 @@ fn get_tensor(ctx: &Context, name: &str) -> Result<*mut ffi::ggml_tensor> {
 
 fn default_threads() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get())
+}
+
+/// The keys and values of every token seen so far in one request, for this node's layers only.
+///
+/// Attention needs these for every new token. Keeping them means each new token only has to run
+/// itself through the layers instead of the whole conversation again.
+pub struct KvCache {
+    pub(crate) k: Vec<*mut ffi::ggml_tensor>,
+    pub(crate) v: Vec<*mut ffi::ggml_tensor>,
+    pub(crate) n_ctx: u32,
+    pub(crate) n_past: u32,
+    /// `None` when this node holds no transformer layers (only the embedding or only the output
+    /// head), so there's nothing to cache. ggml can't allocate an empty buffer.
+    mem: Option<(Buffer, Context)>,
+}
+
+impl KvCache {
+    fn new(model: &Model, n_ctx: u32) -> Result<Self> {
+        ensure!(n_ctx > 0, "KV cache needs room for at least one token");
+        let n_layers = model.layers.len();
+        if n_layers == 0 {
+            return Ok(Self {
+                k: Vec::new(),
+                v: Vec::new(),
+                n_ctx,
+                n_past: 0,
+                mem: None,
+            });
+        }
+        let ctx = Context::new(2 * n_layers, 0)?;
+        let n_embd_kv = i64::from(model.hparams.n_embd_kv());
+        let mut k = Vec::with_capacity(n_layers);
+        let mut v = Vec::with_capacity(n_layers);
+        for _ in 0..n_layers {
+            // SAFETY: ctx is live and was sized for 2 tensors per layer.
+            unsafe {
+                k.push(ffi::ggml_new_tensor_2d(
+                    ctx.as_ptr(),
+                    ffi::GGML_TYPE_F16,
+                    n_embd_kv,
+                    i64::from(n_ctx),
+                ));
+                v.push(ffi::ggml_new_tensor_2d(
+                    ctx.as_ptr(),
+                    ffi::GGML_TYPE_F16,
+                    n_embd_kv,
+                    i64::from(n_ctx),
+                ));
+            }
+        }
+        let buf = Buffer::alloc_ctx_tensors(&ctx, &model.backend)?;
+        buf.clear();
+        Ok(Self {
+            k,
+            v,
+            n_ctx,
+            n_past: 0,
+            mem: Some((buf, ctx)),
+        })
+    }
+
+    /// Number of tokens already in the cache (the position of the next token).
+    #[inline]
+    pub fn n_past(&self) -> u32 {
+        self.n_past
+    }
+
+    /// Maximum number of tokens the cache can hold.
+    #[inline]
+    pub fn n_ctx(&self) -> u32 {
+        self.n_ctx
+    }
+
+    /// Bytes of backend memory the cache takes up.
+    #[inline]
+    pub fn bytes(&self) -> usize {
+        self.mem.as_ref().map_or(0, |(buf, _)| buf.size())
+    }
+
+    /// Forget every token, so the cache can be reused for a new request.
+    #[inline]
+    pub fn clear(&mut self) {
+        self.n_past = 0;
+    }
 }
 
 #[cfg(test)]
