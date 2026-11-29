@@ -73,7 +73,7 @@ def test_init_sets_leader_confirmed_and_model_unloaded():
     assert coordinator.initialised
     assert coordinator.current_device == "leader"
     assert coordinator.network_state == NetState.UNLOADED
-    assert coordinator.device_list == {"leader": DevState.CONFIRMED}
+    assert coordinator.device_dict == {"leader": DevState.CONFIRMED}
 
 
 def test_invite_devices_confirms_successful_core_rpc():
@@ -83,7 +83,7 @@ def test_invite_devices_confirms_successful_core_rpc():
 
     coordinator.invite_devices({"follower"})
 
-    assert coordinator.device_list["follower"] == DevState.CONFIRMED
+    assert coordinator.device_dict["follower"] == DevState.CONFIRMED
     assert ("follower", "invite", "leader") in calls
 
 
@@ -94,7 +94,7 @@ def test_invite_devices_marks_rpc_failure_failed():
 
     coordinator.invite_devices({"follower"})
 
-    assert coordinator.device_list["follower"] == DevState.FAILED
+    assert coordinator.device_dict["follower"] == DevState.FAILED
 
 
 def test_invite_devices_removes_followers_not_selected():
@@ -105,7 +105,7 @@ def test_invite_devices_removes_followers_not_selected():
 
     coordinator.invite_devices(set())
 
-    assert coordinator.device_list == {"leader": DevState.CONFIRMED, "follower": DevState.CONFIRMED}
+    assert coordinator.device_dict == {"leader": DevState.CONFIRMED, "follower": DevState.CONFIRMED}
 
 
 def test_invite_devices_requires_initialization_and_configured_client():
@@ -124,7 +124,7 @@ def test_load_model_requires_invitation_responses():
     """Model loading waits until no invitations are pending."""
     coordinator, _ = build_coordinator()
     coordinator.init("leader")
-    coordinator.device_list["follower"] = DevState.INVITED
+    coordinator.device_dict["follower"] = DevState.INVITED
 
     with pytest.raises(Unconfirmed):
         coordinator.load_model("model.gguf", split=16)
@@ -175,7 +175,7 @@ def test_load_model_rolls_back_downstream_partition_when_leader_fails():
 
     assert ("follower", "release") in calls
     assert ("leader", "release") in calls
-    assert coordinator.device_list["leader"] == DevState.FAILED
+    assert coordinator.device_dict["leader"] == DevState.FAILED
     assert coordinator.network_state == NetState.INSUFFICIENT
     assert coordinator.current_scheme == ()
 

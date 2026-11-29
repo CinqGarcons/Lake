@@ -17,8 +17,8 @@ message ReceiveInviteRequest {
 
 message LoadPartitionRequest {
   string file = 1;
-  int32 first_layer = 2;
-  int32 last_layer = 3;
+  int32 first_unit = 2;
+  int32 last_unit = 3;
   string previous_node = 4;
   string next_node = 5;
 }

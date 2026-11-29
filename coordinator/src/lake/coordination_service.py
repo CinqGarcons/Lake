@@ -63,8 +63,8 @@ class GrpcCoreClient:
         """Load an inclusive layer range on Core."""
         request = coordination_pb2.LoadPartitionRequest(
             file=file,
-            first_layer=first,
-            last_layer=last,
+            first_unit=first,
+            last_unit=last,
             previous_node=previous,
             next_node=next_,
         )

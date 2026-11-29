@@ -6,9 +6,10 @@ from pathlib import Path
 
 from grpc_tools import protoc
 
-ROOT = Path(__file__).resolve().parents[1]
-PROTO = ROOT / "proto" / "coordination.proto"
-OUTPUT = ROOT / "src" / "lake"
+BASE = Path(__file__).resolve().parents[2]
+COORDINATOR = BASE / "coordinator"
+PROTO = BASE / "proto" / "coordination.proto"
+OUTPUT = COORDINATOR / "src" / "lake"
 
 result = protoc.main(
     [

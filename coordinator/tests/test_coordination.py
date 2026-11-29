@@ -28,8 +28,8 @@ class _FakeCoreService(coordination_pb2_grpc.CoreServicer):
             (
                 "load",
                 request.file,
-                request.first_layer,
-                request.last_layer,
+                request.first_unit,
+                request.last_unit,
                 request.previous_node,
                 request.next_node,
                 dict(context.invocation_metadata())[CALLER_METADATA_KEY],

@@ -56,7 +56,7 @@ class Coordinator:
 
         self.initialised = False
         self.current_device: DeviceID | None = None
-        self.device_list: dict[DeviceID, DevState] = {}
+        self.device_dict: dict[DeviceID, DevState] = {}
         self.rep: dict[DeviceID, Report] = {}
         self.last_seen: dict[DeviceID, float] = {}
         self.file: str | None = None
@@ -72,7 +72,7 @@ class Coordinator:
         self.initialised = True
         self.network_state = NetState.UNLOADED
         self.current_device = device
-        self.device_list = {device: DevState.CONFIRMED}
+        self.device_dict = {device: DevState.CONFIRMED}
 
     def invite_devices(self, s: set[DeviceID]) -> None:
         """Invite the discovered devices in s."""
@@ -89,14 +89,14 @@ class Coordinator:
 
         # Attempt to add new device(s) to the network
         for device in selected:
-            self.device_list[device] = DevState.INVITED
+            self.device_dict[device] = DevState.INVITED
             try:
                 self.core_clients[device].receive_invite(self.current_device)
             except CoreRpcError as error:
-                self.device_list[device] = DevState.FAILED
+                self.device_dict[device] = DevState.FAILED
                 logger.warning("invitation to %s failed: %s", device, error)
             else:
-                self.device_list[device] = DevState.CONFIRMED
+                self.device_dict[device] = DevState.CONFIRMED
 
     def load_model(self, file: str, split: int | None = None) -> None:
         """Load a GGUF model across the leader and follower nodes."""
@@ -105,7 +105,7 @@ class Coordinator:
         self._require_initialised()
         assert self.current_device is not None
 
-        if DevState.INVITED in self.device_list.values():
+        if DevState.INVITED in self.device_dict.values():
             raise Unconfirmed
 
         self.network_state = NetState.ALLOCATING
@@ -121,7 +121,7 @@ class Coordinator:
 
         followers = sorted(
             device
-            for device, state in self.device_list.items()
+            for device, state in self.device_dict.items()
             if device != self.current_device and state == DevState.CONFIRMED
         )
         if len(followers) > 1:
@@ -164,12 +164,12 @@ class Coordinator:
                 )
                 loaded.append(segment)
         except CoreRpcError as error:
-            self.device_list[segment.node] = DevState.FAILED
+            self.device_dict[segment.node] = DevState.FAILED
             for loaded_segment in (segment, *reversed(loaded)):
                 try:
                     self.core_clients[loaded_segment.node].release_partition()
                 except CoreRpcError as release_error:
-                    self.device_list[loaded_segment.node] = DevState.FAILED
+                    self.device_dict[loaded_segment.node] = DevState.FAILED
                     logger.warning(
                         "could not roll back partition on %s: %s",
                         loaded_segment.node,
