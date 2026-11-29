@@ -10,18 +10,10 @@ use anyhow::{Result, bail};
 use crate::ffi;
 
 /// A ggml compute backend (where tensors live and graphs run). Only the CPU backend for now.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by Model::load, which comes in the next PR")
-)]
 pub(crate) struct Backend {
     raw: NonNull<ffi::ggml_backend>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by Model::load, which comes in the next PR")
-)]
 impl Backend {
     /// Start the CPU backend with `n_threads` worker threads.
     pub(crate) fn cpu(n_threads: usize) -> Result<Self> {
@@ -52,18 +44,10 @@ impl Drop for Backend {
 /// A ggml context: one block of memory that tensor *descriptions* (shape, type, name) are carved
 /// out of one after another, all freed together by `ggml_free`. We always create contexts with
 /// `no_alloc`, so the tensor data itself lives in a backend buffer instead.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by Model::load, which comes in the next PR")
-)]
 pub(crate) struct Context {
     raw: NonNull<ffi::ggml_context>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by Model::load, which comes in the next PR")
-)]
 impl Context {
     /// A context with room for `n_tensors` tensor descriptions plus, if `graph_size > 0`, one
     /// compute graph of up to `graph_size` nodes.
@@ -102,18 +86,10 @@ impl Drop for Context {
 }
 
 /// Memory on a backend that holds the data of every tensor in one [`Context`].
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by Model::load, which comes in the next PR")
-)]
 pub(crate) struct Buffer {
     raw: NonNull<ffi::ggml_backend_buffer>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by Model::load, which comes in the next PR")
-)]
 impl Buffer {
     /// Allocate backend memory for all tensors described in `ctx`.
     pub(crate) fn alloc_ctx_tensors(ctx: &Context, backend: &Backend) -> Result<Self> {
@@ -126,7 +102,6 @@ impl Buffer {
     }
 
     /// Size of the buffer in bytes.
-    #[expect(dead_code, reason = "used by Model::load, which comes in the next PR")]
     pub(crate) fn size(&self) -> usize {
         // SAFETY: raw is a live buffer owned by self.
         unsafe { ffi::ggml_backend_buffer_get_size(self.raw.as_ptr()) }
