@@ -10,8 +10,8 @@ type DeviceID = str
 class Report:
     """Free GPU-accessible memory in bytes, and token throughput in tokens per second."""
 
-    mem: int
-    rate: float
+    free_memory_bytes: int
+    token_rate: float
 
 
 class MemberState(StrEnum):
@@ -21,6 +21,16 @@ class MemberState(StrEnum):
     INVITED = "invited"
     MEMBER = "member"
     LOADED = "loaded"
+
+
+@dataclass(frozen=True)
+class CoreStatus:
+    """A node's membership, its leader, and the first and last partition units it holds."""
+
+    member_state: MemberState
+    leader: DeviceID | None
+    first_unit: int | None
+    last_unit: int | None
 
 
 class DevState(StrEnum):
