@@ -1,5 +1,5 @@
 name: Lake toolchains
-description: Install just, the Rust toolchain and uv for Lake's justfile.
+description: Install just, the Rust toolchain, uv, protoc, and the ggml build tools for Lake's justfile.
 
 runs:
   using: composite
@@ -23,8 +23,8 @@ runs:
         python-version: "3.15"
         enable-cache: true
 
-    - name: Install protoc
+    - name: Install protoc, and cmake + libclang for building ggml
       run: |
         sudo apt-get update
-        sudo apt-get install -y protobuf-compiler
+        sudo apt-get install -y protobuf-compiler cmake libclang-dev
       shell: bash

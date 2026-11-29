@@ -1,3 +1,6 @@
 [submodule "docs/SRS-Meyer"]
 	path = docs/SRS-Meyer
 	url = https://github.com/ace-lectures/cas-handbook-req-template.git
+[submodule "runtime/crates/ggml_rs/vendor/ggml"]
+	path = runtime/crates/ggml_rs/vendor/ggml
+	url = https://github.com/ggml-org/ggml.git

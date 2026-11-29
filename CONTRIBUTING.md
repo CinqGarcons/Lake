@@ -13,10 +13,12 @@ Management sections). By contributing, you agree to follow the
 | uv (Python toolchain) | https://docs.astral.sh/uv/getting-started/installation/ |
 | Rustup (Rust toolchain) | https://rustup.rs |
 | protoc (Protobuf Compiler) | https://protobuf.dev/installation/ |
+| CMake (builds ggml) | https://cmake.org/download/ |
+| Clang/libclang (generates the ggml bindings) | macOS: `xcode-select --install`. Linux: your distro's `clang` and `libclang-dev` packages |
 
 Lake requires Python >= 3.15, and rustc >= 1.90, but uv and Rustup should handle this for you.
 
-After installing all of the above:
+After installing all of the above, set up Rust:
 ```sh
 rustup update
 rustup component add clippy
@@ -25,6 +27,10 @@ rustup component add rustfmt
 
 ## Building, Running, Testing, Linting, and Formatting
 The `just` command makes building, testing, linting, and formatting very simple.
+
+ggml is vendored as a git submodule (`runtime/crates/ggml_rs/vendor/ggml`). The runtime `just`
+targets fetch it automatically; if you run `cargo` directly, run
+`git submodule update --init runtime/crates/ggml_rs/vendor/ggml` once first.
 
 ### Building
 ```sh
