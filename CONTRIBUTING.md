@@ -60,6 +60,18 @@ just test-runtime      # tests runtime/engine only
 just test-coordinator  # tests coordinator only
 ```
 
+Some runtime tests need real model files, so they're skipped by default. To run them, put these
+files in `models/` at the repo root (it's gitignored), then run the ignored tests:
+
+| File | Download | SHA-256 |
+| --- | --- | --- |
+| `SmolLM2-135M-Instruct-Q8_0.gguf` (145 MB) | https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF | `5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83` |
+| `SmolLM2-1.7B-Instruct-Q8_0.gguf` (1.8 GB) | https://huggingface.co/bartowski/SmolLM2-1.7B-Instruct-GGUF | `0c6e8955788b1253f418c354a4bdc4cf507b8cfe49c48bb10c7c58ae713cfa2a` |
+
+```sh
+cd runtime && cargo test -p ggml_rs --release -- --ignored --test-threads=1
+```
+
 ### Linting & Formatting
 ```sh
 just lint              # formats & lints all

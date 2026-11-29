@@ -1,13 +1,18 @@
 //! The ggml_rs crate contains Lake's Rust bindings for ggml.
 //!
-//! It builds the ggml C library and wraps the parts Lake uses. Activations go in and out of ggml as
-//! [`Tensor`]s, the type Tensor I/O sends between nodes; ggml's own tensors and pointers never leave
-//! this crate. Loading a model's partition units and running them come in the next PRs.
+//! It loads the weights for a range of partition units (the embedding, transformer layers and output
+//! head, numbered as in SRS S.9) from a GGUF file ([`Model::load`]), reading only those units'
+//! weights. Activations go in and out as [`Tensor`]s, the type Tensor I/O sends between nodes.
+//! ggml's own tensors and pointers never leave this crate.
 
 mod backend;
 mod ffi;
+mod gguf;
+mod model;
 
 use anyhow::{Result, ensure};
+
+pub use crate::model::{Hparams, Model};
 
 /// ggml type number for 32-bit floats (hidden states, logits).
 pub const DTYPE_F32: u32 = ffi::GGML_TYPE_F32;
