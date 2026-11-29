@@ -287,6 +287,10 @@ __pycache__/
 # Rust build dir
 runtime/**/target
 
+# Model files (download them yourself, see CONTRIBUTING.md)
+models/
+*.gguf
+
 # Lake pytest & ruff cache
 .pytest_cache/
 .ruff_cache/

@@ -13,11 +13,14 @@ Management sections). By contributing, you agree to follow the
 | uv (Python toolchain) | https://docs.astral.sh/uv/getting-started/installation/ |
 | Rustup (Rust toolchain) | https://rustup.rs |
 | protoc (Protobuf Compiler) | https://protobuf.dev/installation/ |
+| CMake (builds ggml) | https://cmake.org/download/ |
+| Clang/libclang (generates the ggml bindings) | macOS: `xcode-select --install`. Linux: your distro's `clang` and `libclang-dev` packages |
 
 Lake requires Python >= 3.15, and rustc >= 1.90, but uv and Rustup should handle this for you.
 
-After installing all of the above:
+After installing all of the above, fetch the submodules (ggml is vendored as one) and set up Rust:
 ```sh
+git submodule update --init
 rustup update
 rustup component add clippy
 rustup component add rustfmt
