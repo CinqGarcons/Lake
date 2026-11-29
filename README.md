@@ -32,9 +32,12 @@ If you're a developer, see CONTRIBUTING.md instead for developer install instruc
 | uv (Python toolchain) | https://docs.astral.sh/uv/getting-started/installation/ |
 | Rustup (Rust toolchain) | https://rustup.rs |
 | protoc (Protobuf Compiler) | https://protobuf.dev/installation/ |
+| CMake (builds ggml) | https://cmake.org/download/ |
+| Clang/libclang (generates the ggml bindings) | macOS: `xcode-select --install`. Linux: your distro's `clang` and `libclang-dev` packages |
 
 ### Building
-Clone this repo, then in the repo root:
+Clone this repo with its submodules (`git clone --recurse-submodules`, or run
+`git submodule update --init` in an existing clone), then in the repo root:
 ```sh
 just build   # Produces output binaries.
 just run     # Produces output binaries, and runs them.

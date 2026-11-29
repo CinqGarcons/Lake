@@ -7,5 +7,15 @@ rust-version = { workspace = true }
 authors = { workspace = true }
 license = { workspace = true }
 
+# Keep the parts of the ggml checkout we don't build out of the crate package.
+exclude = ["vendor/ggml/examples", "vendor/ggml/tests", "vendor/ggml/docs"]
+
+[dependencies]
+anyhow = { workspace = true }
+
 [lints]
 workspace = true
+
+[build-dependencies]
+bindgen = "0.73.2"
+cmake = "0.1.58"
