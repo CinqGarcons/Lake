@@ -7,6 +7,7 @@
 \usepackage{tabularx}
 \usepackage{graphicx}
 \usepackage{float}
+\usepackage{longtable}
 \usepackage{hyperref}
 \hypersetup{
     colorlinks,
@@ -339,15 +340,19 @@ to be implemented.
 \subsubsection{Coordinator Module (\mref{mCoordinator})} \label{sec:mCoordinator}
 
 \begin{description}
-\item[Secrets:] How the Lake network is formed, monitored and rebuilt, and how
-  inference requests enter and leave it.
+\item[Secrets:] The leader's control of the Lake network. Forming, monitoring
+  and rebuilding the network, and accepting requests into it, are parts of this
+  one secret. Each depends on which devices are in the network, which scheme is
+  loaded, and which state it is in, and only the Coordinator knows these.
 \end{description}
 
 \subsubsection{Core Module (\mref{mCore})} \label{sec:mCore}
 
 \begin{description}
-\item[Secrets:] How a node joins a Lake network, holds its partition and
-  reports its health.
+\item[Secrets:] How a node takes part in a Lake network.
+  Joining, holding a partition, reporting health and detecting a lost leader
+  are parts of this one secret. Each depends on the node's membership state and
+  its recorded leader, and only Core knows these.
 \end{description}
 
 \subsubsection{Inference Engine Module (\mref{mIE})} \label{sec:mIE}
@@ -385,18 +390,33 @@ routing of requests and underlying services.
 This section shows two traceability matrices: between the modules and the
 requirements and between the modules and the anticipated changes.
 
-% the table should use mref, the requirements should be named, use something
-% like fref
-\begin{table}[H]
-\centering
-\begin{tabular}{p{0.2\textwidth} p{0.6\textwidth}}
+\begin{longtable}{p{0.2\textwidth} p{0.6\textwidth}}
+\caption{Trace Between Requirements and Modules}
+\label{TblRT}\\
 \toprule
 \textbf{Req.} & \textbf{Modules}\\
 \midrule
+\endfirsthead
+\toprule
+\textbf{Req.} & \textbf{Modules}\\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+FR.S.1.1 & \mref{mCore}, \mref{mIE}\\
+FR.S.1.2 & \mref{mCore}, \mref{mIE}\\
+FR.S.1.3 & \mref{mCore}, \mref{mIE}, \mref{mTIO}\\
+FR.S.1.4 & \mref{mCoordinator}, \mref{mCore}\\
+FR.S.1.5 & \mref{mCore}, \mref{mIE}, \mref{mTIO}\\
+FR.S.1.6--1.7 & \mref{mCoordinator}\\
+FR.S.1.8 & \mref{mCoordinator}, \mref{mPartition}\\
+FR.S.1.9--1.15 & \mref{mCoordinator}\\
+FR.S.1.16 & \mref{mCoordinator}, \mref{mLC}\\
+FR.S.1.17--1.18 & \mref{mCoordinator}\\
+FR.S.1.19 & \mref{mCore}\\
+FR.S.1.20 & \mref{mCore}, \mref{mLC}\\
+FR.S.1.21--1.25 & \mref{mCore}\\
 FR.S.2.1--2.4 & \mref{mPartition}\\
-SR1-1--SR1-3 & \mref{mPartition}\\
-NFR.E.2 & \mref{mPartition}\\
-NFR.E.4 & \mref{mPartition}\\
 FR.S.3.1 & \mref{mIE}, \mref{mGGML}\\
 FR.S.3.2 & \mref{mIE}, \mref{mGGML}\\
 FR.S.3.3 & \mref{mIE}\\
@@ -414,23 +434,41 @@ FR.S.5.3 & \mref{mLC}\\
 FR.S.5.4 & \mref{mLC}\\
 FR.S.5.5 & \mref{mLC}\\
 FR.S.5.6 & \mref{mLC}\\
+FR.S.5.7 & \mref{mLC}, \mref{mCore}\\
 NFR.S.1 & \mref{mLC}\\
 NFR.S.2 & \mref{mLC}\\
+NFR.S.3 & \mref{mLC}\\
 NFR.S.4 & \mref{mIE}, \mref{mGGML}\\
 NFR.S.5 & \mref{mIE}\\
 NFR.S.6 & \mref{mIE}, \mref{mPartition}\\
 NFR.S.7 & \mref{mLC}\\
 NFR.S.8 & \mref{mGGML}\\
+NFR.S.9 & \mref{mTIO}, \mref{mIE}\\
+NFR.S.10 & \mref{mCoordinator}, \mref{mIE}\\
 NFR.S.11 & \mref{mTIO}\\
+NFR.S.12 & \mref{mCoordinator}, \mref{mCore}, \mref{mLC}\\
 NFR.S.13 & \mref{mGGML}\\
 NFR.S.14 & \mref{mGGML}\\
 NFR.S.15 & \mref{mGGML}\\
-% Add rows for the other modules here.
-\bottomrule
-\end{tabular}
-\caption{Trace Between Requirements and Modules}
-\label{TblRT}
-\end{table}
+NFR.E.1 & \mref{mGGML}, \mref{mLC}\\
+NFR.E.2 & \mref{mPartition}\\
+NFR.E.3 & \mref{mCoordinator}\\
+NFR.E.4 & \mref{mPartition}\\
+NFR.E.5 & \mref{mCoordinator}, \mref{mTIO}\\
+NFR.E.6--E.7 & All modules (\mref{mGGML}--\mref{mTIO})\\
+NFR.E.8 & \mref{mGGML}\\
+SR0-1 & \mref{mCoordinator}\\
+SR0-2 & \mref{mCoordinator}\\
+SR1-1--SR1-3 & \mref{mPartition}\\
+SR2-1 & \mref{mCoordinator}\\
+SR3-1 & \mref{mTIO}, \mref{mIE}\\
+SR3-2 & \mref{mTIO}, \mref{mCoordinator}\\
+SR4-1 & \mref{mCoordinator}, \mref{mCore}, \mref{mTIO}\\
+SR4-2 & \mref{mCoordinator}, \mref{mCore}\\
+SR4-3 & \mref{mTIO}\\
+SR5-1 & \mref{mCoordinator}, \mref{mCore}, \mref{mLC}\\
+SR5-2 & \mref{mCoordinator}, \mref{mCore}, \mref{mIE}, \mref{mTIO}\\
+\end{longtable}
 
 \begin{table}[H]
 \centering
@@ -451,7 +489,7 @@ NFR.S.15 & \mref{mGGML}\\
 \acref{acHealth} & \mref{mCore}\\
 \acref{acJoin} & \mref{mCore}\\
 \acref{acLeader} & \mref{mCore}\\
-\acref{acThresholds} & \mref{mCore}\\
+\acref{acThresholds} & \mref{mCoordinator}, \mref{mCore}\\
 \acref{acAPI} & \mref{mCoordinator}\\
 \acref{acUI} & \mref{mLC}\\
 \acref{acUILayout} & \mref{mLC}\\

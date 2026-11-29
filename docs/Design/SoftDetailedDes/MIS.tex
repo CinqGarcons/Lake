@@ -499,9 +499,8 @@ Inference Engine (Section~\ref{mis:ie}), Tensor I/O (Section~\ref{mis:tensorio})
 \begin{itemize}
   \item $\mathit{DeviceID}$: string. An identifier that is unique to each device
     on the local network.
-  \item $\mathit{Report} = (\mathit{mem}: \mathbb{N}, \mathit{rate}:
-    \mathbb{R})$: free GPU-accessible memory in bytes and token throughput in
-    tokens per second.
+  \item $\mathit{Report}$, as in the Inference Engine module
+    (Section~\ref{mis:ie}).
   \item $\mathit{MemberState} = \{\mathsf{idle}, \mathsf{invited},
     \mathsf{member}, \mathsf{loaded}\}$: whether the node has no Lake network,
     has an invitation waiting for its owner's answer, has joined a Lake network,
@@ -599,7 +598,9 @@ GGML (Section~\ref{mis:ggml}), Tensor I/O (Section~\ref{mis:tensorio})
 \subsubsection{Exported Types}
 
 \begin{itemize}
-  \item $\mathit{Report}$, as in the Core module.
+  \item $\mathit{Report} = (\mathit{mem}: \mathbb{N}, \mathit{rate}:
+    \mathbb{R})$: free GPU-accessible memory in bytes and token throughput in
+    tokens per second.
   \item $\mathit{Tensor}$, as in the GGML module (Section~\ref{mis:ggml}).
   \item $\mathit{RequestID}$: $\mathbb{N}$. One inference request. A node keeps a
     separate key-value (KV) cache for each request.
