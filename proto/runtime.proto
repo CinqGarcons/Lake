@@ -13,7 +13,7 @@ syntax = "proto3";
 package lake.runtime.v1;
 
 service Runtime {
-  // Load partition units first_layer..last_layer (1-based, inclusive) of a GGUF file. Replaces any
+  // Load partition units first_unit..last_unit (1-based, inclusive) of a GGUF file. Replaces any
   // loaded partition. MIS load. Fails if the runtime is running.
   // Units as in SRS S.9: unit 1 is the embedding, units 2..N-1 are the transformer layers, and
   // unit N is the output head, so a model with L transformer layers has N = L + 2 units.
@@ -32,6 +32,7 @@ service Runtime {
   rpc Unload(Empty) returns (Empty);
 
   // Free a finished request's KV cache on this node. MIS endRequest.
+  // Unused in the PoC: lake leader runs one prompt and exits, so caches are freed with the process.
   rpc EndRequest(EndRequestRequest) returns (Empty);
 
   // Free memory and throughput, for Core's report_health. MIS report.
@@ -47,12 +48,14 @@ message Empty {}
 message LoadRequest {
   // Same names as coordination.proto's LoadPartitionRequest. The values are partition units.
   string file = 1;
-  int32 first_layer = 2;
-  int32 last_layer = 3;
+  int32 first_unit = 2;
+  int32 last_unit = 3;
 }
 
 message SetNeighboursRequest {
-  // Tensor I/O addresses as "IP:port" (e.g. "192.168.1.20:50072"), not device IDs or hostnames.
+  // Tensor I/O addresses as "IP:port". For the POC, a node's Tensor I/O listens on the same host as
+  // its Core, at the Core port + 20 (Core 127.0.0.1:50052 → Tensor I/O 127.0.0.1:50072).
+  // Not device IDs or hostnames.
   string previous_addr = 1;
   string next_addr = 2;
 }
