@@ -54,10 +54,19 @@ def test_leader_streams_text_from_a_local_runtime(
 ):
     """Decode whitespace and split UTF-8 bytes, flushing before each token is fed back."""
     vocab = {"H": 0, "i": 1, "Ġ": 2, "Ã": 3, "©": 4, "<|im_end|>": 5}
+    for symbol in sorted(pre_tokenizers.ByteLevel.alphabet()):
+        vocab.setdefault(symbol, len(vocab))
     tokenizer = Tokenizer(models.BPE(vocab, []))
     tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
     tokenizer.decoder = decoders.ByteLevel()
-    tokenizer.add_special_tokens(["<|im_end|>"])
+    tokenizer.add_special_tokens(["<|im_start|>", "<|im_end|>"])
+    expected_prompt_ids = tokenizer.encode(
+        "<|im_start|>system\n"
+        "You are a helpful AI assistant named SmolLM, trained by Hugging Face<|im_end|>\n"
+        "<|im_start|>user\nHi {name}\n<|im_end|>\n"
+        "<|im_start|>assistant\n",
+        add_special_tokens=False,
+    ).ids
     path = tmp_path / "tokenizer.json"
     tokenizer.save(str(path))
     monkeypatch.setattr("lake.cli._TOKENIZER_PATH", path)
@@ -94,7 +103,7 @@ def test_leader_streams_text_from_a_local_runtime(
         port = server.add_insecure_port("127.0.0.1:0")
         server.start()
         try:
-            args = ["leader", "Hi", "--runtime", f"127.0.0.1:{port}", *token_limit_args]
+            args = ["leader", "Hi {name}\n", "--runtime", f"127.0.0.1:{port}", *token_limit_args]
             assert main(args) == 0
         finally:
             assert server.stop(grace=0).wait(3)
@@ -103,7 +112,7 @@ def test_leader_streams_text_from_a_local_runtime(
     assert request_id
     assert [request for request, _ in received] == [
         runtime_pb2.GenerateRequest(request_id=request_id, token_ids=ids, temperature=0)
-        for ids in ([0, 1], [2], [3], [4])
+        for ids in (expected_prompt_ids, [2], [3], [4])
     ]
     assert [text for _, text in received] == ["", " ", " ", " é"]
     assert flushed == [" ", " é", " é\n"]

@@ -59,9 +59,16 @@ def _generate_prompt(prompt: str, address: str, max_tokens: int) -> int:
 
     from lake.generate import generate_tokens
 
+    # https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct/blob/main/tokenizer_config.json
+    chat_prompt = (
+        "<|im_start|>system\n"
+        f"You are a helpful AI assistant named SmolLM, trained by Hugging Face{_SMOLLM2_EOS}\n"
+        f"<|im_start|>user\n{prompt}{_SMOLLM2_EOS}\n"
+        "<|im_start|>assistant\n"
+    )
     try:
         tokenizer = Tokenizer.from_file(str(_TOKENIZER_PATH))
-        prompt_ids = tokenizer.encode(prompt, add_special_tokens=False).ids
+        prompt_ids = tokenizer.encode(chat_prompt, add_special_tokens=False).ids
     except Exception as error:  # noqa: BLE001 - Tokenizers raises plain Exception.
         print(f"lake leader: could not tokenize with {_TOKENIZER_PATH}: {error}", file=sys.stderr)
         return 1
@@ -70,7 +77,7 @@ def _generate_prompt(prompt: str, address: str, max_tokens: int) -> int:
     if eos_id is None:
         print(f"lake leader: tokenizer is missing SmolLM2 EOS {_SMOLLM2_EOS}", file=sys.stderr)
         return 1
-    if not prompt_ids:
+    if not prompt or not prompt_ids:
         print("lake leader: prompt produced no tokens", file=sys.stderr)
         return 1
 
