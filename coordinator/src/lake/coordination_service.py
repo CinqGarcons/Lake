@@ -9,6 +9,8 @@ from lake import coordination_pb2, coordination_pb2_grpc
 from lake.types import DeviceID, Report
 
 NODE_TIMEOUT = 5.0
+LOAD_TIMEOUT = 60.0
+"""Seconds to wait for LoadPartition, which reads the node's part of the model from disk."""
 CALLER_METADATA_KEY = "lake-device-id"
 
 
@@ -69,7 +71,7 @@ class GrpcCoreClient:
             previous_node=previous,
             next_node=next_,
         )
-        self._call("LoadPartition", self.stub.LoadPartition, request)
+        self._call("LoadPartition", self.stub.LoadPartition, request, timeout=LOAD_TIMEOUT)
 
     def release_partition(self) -> None:
         """Ask Core to unload its model partition."""
@@ -84,11 +86,18 @@ class GrpcCoreClient:
         """Close the underlying gRPC channel."""
         self.channel.close()
 
-    def _call(self, operation: str, rpc: Callable[..., Any], request: object) -> Any:
+    def _call(
+        self,
+        operation: str,
+        rpc: Callable[..., Any],
+        request: object,
+        timeout: float | None = None,
+    ) -> Any:
+        """Make one RPC, waiting timeout seconds for it, or self.timeout if not given."""
         try:
             return rpc(
                 request,
-                timeout=self.timeout,
+                timeout=self.timeout if timeout is None else timeout,
                 metadata=((CALLER_METADATA_KEY, self.caller),),
             )
         except grpc.RpcError as error:
