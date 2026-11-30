@@ -9,7 +9,7 @@ build: build-runtime build-coordinator
 run: run-runtime run-coordinator
 
 [working-directory: 'runtime']
-build-runtime:
+build-runtime: ggml-submodule
 	cargo build --workspace --release
 
 [working-directory: 'coordinator']
@@ -21,13 +21,13 @@ run-coordinator:
 	uv run lake
 
 [working-directory: 'runtime']
-run-runtime:
+run-runtime: ggml-submodule
 	cargo run --release
 
 test: test-runtime test-coordinator
 
 [working-directory: 'runtime']
-test-runtime:
+test-runtime: ggml-submodule
 	cargo test --workspace
 
 [working-directory: 'coordinator']
@@ -37,7 +37,7 @@ test-coordinator:
 lint: lint-runtime lint-coordinator
 
 [working-directory: 'runtime']
-lint-runtime:
+lint-runtime: ggml-submodule
 	cargo fmt --all -- \
 		--config format_code_in_doc_comments=true \
 		--config imports_layout=HorizontalVertical \
@@ -54,7 +54,7 @@ lint-coordinator:
 check: check-runtime check-coordinator
 
 [working-directory: 'runtime']
-check-runtime:
+check-runtime: ggml-submodule
 	cargo fmt --all --check -- \
 		--config format_code_in_doc_comments=true \
 		--config imports_layout=HorizontalVertical \
@@ -68,6 +68,11 @@ check-coordinator:
 	uv run ruff format . --check
 	uv run ruff check
 	uv run pyright
+
+# Fetch the ggml source the runtime builds from (runtime/crates/ggml_rs/vendor/ggml), at the commit
+# the repo pins. Does nothing if it's already there. Only this submodule, not the docs ones.
+ggml-submodule:
+	git submodule update --init runtime/crates/ggml_rs/vendor/ggml
 
 clean: clean-runtime clean-coordinator
 
