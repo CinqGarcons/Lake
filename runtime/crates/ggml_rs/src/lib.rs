@@ -1,18 +1,20 @@
 //! The ggml_rs crate contains Lake's Rust bindings for ggml.
 //!
 //! It loads the weights for a range of partition units (the embedding, transformer layers and output
-//! head, numbered as in SRS S.9) from a GGUF file ([`Model::load`]), reading only those units'
-//! weights. Activations go in and out as [`Tensor`]s, the type Tensor I/O sends between nodes.
-//! ggml's own tensors and pointers never leave this crate.
+//! head, numbered as in SRS S.9) from a GGUF file ([`Model::load`]) and runs them on a batch of
+//! tokens ([`Model::forward`]), keeping each request's attention history
+//! in a [`KvCache`]. Activations go in and out as [`Tensor`]s, the type Tensor I/O sends between
+//! nodes. ggml's own tensors and pointers never leave this crate.
 
 mod backend;
 mod ffi;
 mod gguf;
+mod graph;
 mod model;
 
 use anyhow::{Result, ensure};
 
-pub use crate::model::{Hparams, Model};
+pub use crate::model::{Hparams, KvCache, Model};
 
 /// ggml type number for 32-bit floats (hidden states, logits).
 pub const DTYPE_F32: u32 = to_dtype(ffi::GGML_TYPE_F32);
@@ -145,13 +147,6 @@ impl Tensor {
     /// allocated in a backend buffer that is still alive, e.g. a tensor in an allocated
     /// `Buffer` or a graph output after the graph was computed. No graph may be computing
     /// on it during the call.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by Model::forward and KvCache, which come in the next PR"
-        )
-    )]
     pub(crate) unsafe fn from_ggml(t: *const ffi::ggml_tensor) -> Self {
         // SAFETY: the caller guarantees `t` is live with allocated backend data (see `# Safety`).
         // We read exactly ggml_nbytes(t) bytes into a Vec of that length.
@@ -188,13 +183,6 @@ fn contiguous_nb(elem_size: u64, ne: [i64; 4]) -> [u64; 4] {
 /// `dst` must point to a live `ggml_tensor` (its context hasn't been freed) whose data has been
 /// allocated in a backend buffer that is still alive, and no graph may be computing on it during
 /// the call.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "used by Model::forward and KvCache, which come in the next PR"
-    )
-)]
 pub(crate) unsafe fn write_into(dst: *mut ffi::ggml_tensor, src: &Tensor) -> Result<()> {
     // SAFETY: the caller guarantees `dst` is live with allocated backend data (see `# Safety`).
     let (ne, dtype, size) = unsafe { ((*dst).ne, (*dst).type_, ffi::ggml_nbytes(dst)) };
