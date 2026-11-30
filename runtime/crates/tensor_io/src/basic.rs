@@ -15,7 +15,7 @@ use tonic::{Request, Response, Status, Streaming};
 use crate::{Connect, Disconnect, Receiver, Sender, Serve, Step, StopServe};
 
 mod proto {
-    tonic::include_proto!("tensorio");
+    tonic::include_proto!("lake.tensorio.v1");
 }
 
 use proto::tio_service_client::TioServiceClient;

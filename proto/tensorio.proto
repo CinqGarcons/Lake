@@ -1,5 +1,5 @@
 syntax = "proto3";
-package tensorio;
+package lake.tensorio.v1;
 
 message TIOStep {
   int64 ne_0 = 1;
