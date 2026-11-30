@@ -50,7 +50,7 @@ class FakeCore:
 
     def report_health(self):
         """Return a sample health report."""
-        return Report(mem=1024, rate=1.5)
+        return Report(free_memory_bytes=1024, token_rate=1.5)
 
 
 def build_coordinator(*, fail_leader_load=False, fail_follower_invite=False, layer_count=40):

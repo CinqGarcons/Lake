@@ -78,7 +78,7 @@ class GrpcCoreClient:
     def report_health(self) -> Report:
         """Fetch Core's current health report."""
         response = self._call("ReportHealth", self.stub.ReportHealth, coordination_pb2.Empty())
-        return Report(mem=response.free_memory_bytes, rate=response.token_rate)
+        return Report(free_memory_bytes=response.free_memory_bytes, token_rate=response.token_rate)
 
     def close(self) -> None:
         """Close the underlying gRPC channel."""

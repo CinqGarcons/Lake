@@ -84,4 +84,4 @@ def test_grpc_core_client_sends_requests_and_caller_metadata():
         ("release", b"", "leader"),
         ("health", b"", "leader"),
     ]
-    assert report == Report(mem=4096, rate=2.5)
+    assert report == Report(free_memory_bytes=4096, token_rate=2.5)
