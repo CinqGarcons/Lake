@@ -14,7 +14,7 @@ mod model;
 
 use anyhow::{Result, ensure};
 
-pub use crate::model::{Hparams, KvCache, Model};
+pub use crate::model::{Hparams, InvalidPartitionRange, KvCache, Model};
 
 /// ggml type number for 32-bit floats (hidden states, logits).
 pub const DTYPE_F32: u32 = to_dtype(ffi::GGML_TYPE_F32);

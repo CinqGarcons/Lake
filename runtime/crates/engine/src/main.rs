@@ -2,23 +2,30 @@
 //! possible. This should serve only as a small wrapper creating an entrypoint around `lib.rs`.
 
 use std::env;
+use std::net::SocketAddr;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let args: Vec<_> = env::args().skip(1).collect();
-    let addr = match args.as_slice() {
-        [] => "127.0.0.1:50061",
-        [flag, addr] if flag == "--runtime" => addr,
-        _ => bail!("Usage: lake_engine [--runtime <IP:PORT>]"),
-    };
-    let addr = addr
-        .parse()
-        .context("--runtime requires an IP:port address")?;
+    let mut args = env::args().skip(1);
+    let mut runtime_addr = None;
+    let mut tensor_io_addr = None;
+    while let Some(flag) = args.next() {
+        let address = match flag.as_str() {
+            "--runtime" => &mut runtime_addr,
+            "--tensor-io" => &mut tensor_io_addr,
+            _ => bail!("Usage: lake_engine [--runtime <IP:PORT>] [--tensor-io <IP:PORT>]"),
+        };
+        ensure!(address.is_none(), "{flag} may only be specified once");
+        let invalid_address = || format!("{flag} requires an IP:port address");
+        let value = args.next().with_context(invalid_address)?;
+        *address = Some(value.parse::<SocketAddr>().with_context(invalid_address)?);
+    }
+    let runtime_addr = runtime_addr.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 50061)));
 
     let mut signal_result = Ok(());
-    engine::serve(addr, async {
+    engine::serve(runtime_addr, tensor_io_addr, async {
         signal_result = tokio::signal::ctrl_c().await;
     })
     .await?;

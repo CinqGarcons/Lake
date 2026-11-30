@@ -9,6 +9,7 @@ license = { workspace = true }
 
 [dependencies]
 anyhow = { workspace = true }
+ggml_rs = { workspace = true }
 prost = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt", "signal", "sync"] }
 tonic = { workspace = true, features = ["transport"] }
