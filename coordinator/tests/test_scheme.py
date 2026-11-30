@@ -16,8 +16,8 @@ def test_demo_scheme_is_valid():
 
 
 def test_demo_scheme_splits_down_the_middle():
-    """The demo split gives units 1 to 12 and 13 to 24 to two different nodes."""
-    assert [(s.first, s.last) for s in DEMO_SCHEME] == [(1, 12), (13, 24)]
+    """The demo split gives units 1 to 13 and 14 to 26 to two different nodes."""
+    assert [(s.first, s.last) for s in DEMO_SCHEME] == [(1, 13), (14, 26)]
     assert DEMO_SCHEME[0].node != DEMO_SCHEME[1].node
 
 

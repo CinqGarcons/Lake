@@ -10,6 +10,11 @@ authors = [
 	{ name = "Gary Qin", email = "<qinz51@mcmaster.ca>" },
 	{ name = "Ethan Walsh", email = "<walse11@mcmaster.ca>" },
 ]
+dependencies = [
+    "gguf>=0.19.0",
+    "grpcio>=1.85.4",
+    "protobuf>=7.36.2",
+]
 
 [build-system]
 requires = ["uv_build >= 0.13, < 0.14"]
@@ -22,7 +27,12 @@ module-name = "lake"
 lake = "lake.cli:main"
 
 [dependency-groups]
-dev = ["pyright", "pytest", "ruff"]
+dev = [
+    "grpcio-tools>=1.85.4",
+    "pyright",
+    "pytest",
+    "ruff",
+]
 
 [tool.pyright]
 include = ["src", "tests"]
@@ -32,6 +42,10 @@ venv = ".venv"
 [tool.ruff]
 line-length = 100
 target-version = "py315"
+extend-exclude = [
+	"src/lake/coordination_pb2.py",
+	"src/lake/coordination_pb2_grpc.py",
+]
 
 [tool.ruff.lint]
 extend-select = [

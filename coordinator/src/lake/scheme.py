@@ -9,19 +9,19 @@ of a Segment are inclusive.
 from lake.errors import NoValidScheme
 from lake.types import Scheme, Segment
 
-DEMO_UNITS = 24
+DEMO_UNITS = 26
 """
-N for the demo split: 22 transformer layers plus the embedding and the output head.
+Partition unit count for the V&V Plan's DEMO_MODEL, SmolLM2-1.7B-Instruct Q8_0.
 
-Illustrative only. This is TinyLlama-1.1B's expected layer count and has not been checked against
-the model file yet.
+The source model config lists 24 transformer blocks. The embedding and output head add one unit
+each. This illustrative count has not been verified against the Q8_0 GGUF file.
 """
 
 DEMO_SCHEME: Scheme = (
-    Segment("127.0.0.1:5555", 1, 12),
-    Segment("127.0.0.1:5556", 13, 24),
+    Segment("127.0.0.1:5555", 1, 13),
+    Segment("127.0.0.1:5556", 14, 26),
 )
-"""The demo split by hand down the middle, across two local node processes."""
+"""An illustrative fixed split of the demo model across two local node processes."""
 
 POC_NODES = 2
 """The PoC splits the model across exactly two nodes."""
