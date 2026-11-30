@@ -50,6 +50,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     node = sub.add_parser("node", help="run Core")
     node.add_argument("--listen", type=parse_address, metavar="HOST:PORT")
     leader = sub.add_parser("leader", help="run Core and the Coordinator")
+    # post-poc: implement structuring arugment as a list to simplify string parsing
     leader.add_argument("prompt")
     leader.add_argument("--nodes", type=parse_nodes, default=(), metavar="HOST:PORT,...")
     args = parser.parse_args(argv)
