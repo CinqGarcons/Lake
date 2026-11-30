@@ -1,6 +1,7 @@
 //! Loading the weights for one contiguous range of transformer layers (MIS `load`).
 
 use std::ffi::CString;
+use std::fmt;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
@@ -161,6 +162,30 @@ pub struct Model {
     pub(crate) backend: Backend,
 }
 
+/// A requested partition range outside the model's one-based, inclusive unit bounds.
+#[derive(Debug)]
+pub struct InvalidPartitionRange {
+    first: u32,
+    last: u32,
+    n_units: u32,
+}
+
+impl fmt::Display for InvalidPartitionRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            first,
+            last,
+            n_units,
+        } = self;
+        write!(
+            f,
+            "partition units {first}-{last} are not inside 1-{n_units}"
+        )
+    }
+}
+
+impl std::error::Error for InvalidPartitionRange {}
+
 impl Model {
     /// Load partition units `first..=last` (1-based, inclusive, SRS S.9) of the GGUF model at
     /// `path`, reading only those units' weights from disk. Unit 1 is the embedding, units 2 to
@@ -170,10 +195,14 @@ impl Model {
         let gguf = GgufFile::open(path)?;
         let hparams = Hparams::from_gguf(&gguf)?;
         let n_units = hparams.n_units();
-        ensure!(
-            1 <= first && first <= last && last <= n_units,
-            "partition units {first}-{last} are not inside 1-{n_units}"
-        );
+        if first == 0 || first > last || last > n_units {
+            return Err(InvalidPartitionRange {
+                first,
+                last,
+                n_units,
+            }
+            .into());
+        }
 
         let names = tensor_names(first, last, n_units);
         let backend = Backend::cpu(default_threads())?;
