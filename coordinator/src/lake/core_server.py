@@ -17,6 +17,7 @@ Core's errors are sent back as gRPC status codes (see STATUS_FOR_ERROR), with th
 message as the details.
 """
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import NoReturn
 
@@ -54,10 +55,7 @@ class CoreServer(coordination_pb2_grpc.CoreServicer):
         self, request: coordination_pb2.ReceiveInviteRequest, context: grpc.ServicerContext
     ) -> coordination_pb2.Empty:
         """Record the leader's invitation to join its Lake network."""
-        try:
-            self.core.receive_invite(request.leader_id)
-        except tuple(STATUS_FOR_ERROR) as error:
-            abort_with_error(context, error)
+        call_core(context, lambda: self.core.receive_invite(request.leader_id))
         return coordination_pb2.Empty()
 
     def LoadPartition(
@@ -65,17 +63,17 @@ class CoreServer(coordination_pb2_grpc.CoreServicer):
     ) -> coordination_pb2.Empty:
         """Load and start the partition the leader assigned. Returns once it is running."""
         caller = caller_of(context)
-        try:
-            self.core.load_partition(
+        call_core(
+            context,
+            lambda: self.core.load_partition(
                 caller,
                 request.file,
                 request.first_unit,
                 request.last_unit,
                 request.previous_node,
                 request.next_node,
-            )
-        except tuple(STATUS_FOR_ERROR) as error:
-            abort_with_error(context, error)
+            ),
+        )
         return coordination_pb2.Empty()
 
     def ReleasePartition(
@@ -83,10 +81,7 @@ class CoreServer(coordination_pb2_grpc.CoreServicer):
     ) -> coordination_pb2.Empty:
         """Stop and unload this node's partition."""
         caller = caller_of(context)
-        try:
-            self.core.release_partition(caller)
-        except tuple(STATUS_FOR_ERROR) as error:
-            abort_with_error(context, error)
+        call_core(context, lambda: self.core.release_partition(caller))
         return coordination_pb2.Empty()
 
     def ReportHealth(
@@ -94,10 +89,7 @@ class CoreServer(coordination_pb2_grpc.CoreServicer):
     ) -> coordination_pb2.ReportHealthResponse:
         """Return this node's free memory and token throughput."""
         caller = caller_of(context)
-        try:
-            report = self.core.report_health(caller)
-        except tuple(STATUS_FOR_ERROR) as error:
-            abort_with_error(context, error)
+        report = call_core(context, lambda: self.core.report_health(caller))
         return coordination_pb2.ReportHealthResponse(
             free_memory_bytes=report.free_memory_bytes, token_rate=report.token_rate
         )
@@ -110,6 +102,18 @@ def caller_of(context: grpc.ServicerContext) -> DeviceID:
             return value
     context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"missing {CALLER_METADATA_KEY} metadata")
     raise AssertionError("context.abort always raises")
+
+
+def call_core[Result](context: grpc.ServicerContext, core_call: Callable[[], Result]) -> Result:
+    """
+    Run core_call and return its result.
+
+    If it raises one of Core's errors, end the RPC with that error's status code instead.
+    """
+    try:
+        return core_call()
+    except tuple(STATUS_FOR_ERROR) as error:
+        abort_with_error(context, error)
 
 
 def abort_with_error(context: grpc.ServicerContext, error: Exception) -> NoReturn:
