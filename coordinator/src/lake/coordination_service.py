@@ -28,6 +28,7 @@ class CoreClient(Protocol):
 
     def report_health(self) -> Report:
         """Return the node's current health report."""
+        ...
 
 
 class CoreRpcError(Exception):

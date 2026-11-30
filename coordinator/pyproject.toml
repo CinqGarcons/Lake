@@ -29,7 +29,7 @@ lake = "lake.cli:main"
 [dependency-groups]
 dev = [
     "grpcio-tools>=1.85.4",
-    "pyright"
+    "pyright",
     "pytest",
     "ruff",
 ]

@@ -161,18 +161,22 @@ class Coordinator:
         # Define which layers of the model (scheme) will exist on each node.
         self.next_scheme = scheme
         loaded: list[Segment] = []
+        failed_segment: Segment | None = None
         try:
             for index in range(len(scheme) - 1, -1, -1):
                 segment = scheme[index]
                 previous = scheme[index - 1].node
                 next_ = scheme[(index + 1) % len(scheme)].node
+                failed_segment = segment
                 self.core_clients[segment.node].load_partition(
                     file, segment.first, segment.last, previous, next_
                 )
                 loaded.append(segment)
         except CoreRpcError as error:
-            self.device_dict[segment.node] = DevState.FAILED
-            for loaded_segment in (segment, *reversed(loaded)):
+            if failed_segment is None:
+                raise
+            self.device_dict[failed_segment.node] = DevState.FAILED
+            for loaded_segment in (failed_segment, *reversed(loaded)):
                 try:
                     self.core_clients[loaded_segment.node].release_partition()
                 except CoreRpcError as release_error:
@@ -183,7 +187,7 @@ class Coordinator:
                         release_error,
                     )
             self.network_state = NetState.INSUFFICIENT
-            raise NoValidScheme(f"failed to load partition on {segment.node}") from error
+            raise NoValidScheme(f"failed to load partition on {failed_segment.node}") from error
 
         self.file = file
         self.current_scheme = scheme

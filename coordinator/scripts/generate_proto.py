@@ -16,6 +16,7 @@ result = protoc.main(
         "grpc_tools.protoc",
         f"--proto_path={PROTO.parent}",
         f"--python_out={OUTPUT}",
+        f"--pyi_out={OUTPUT}",
         f"--grpc_python_out={OUTPUT}",
         str(PROTO),
     ]
@@ -37,4 +38,8 @@ generated_import = "import coordination_pb2 as coordination__pb2"
 package_import = "from lake import coordination_pb2 as coordination__pb2"
 if generated_import not in source:
     raise RuntimeError(f"Expected generated module import in {grpc_module}")
-grpc_module.write_text(source.replace(generated_import, package_import))
+source = source.replace(generated_import, package_import)
+pyright_directive = "# pyright: reportAttributeAccessIssue=false\n"
+if not source.startswith(pyright_directive):
+    source = pyright_directive + source
+grpc_module.write_text(source)
