@@ -172,6 +172,7 @@ dependencies = [
  "anyhow",
  "ggml_rs",
  "prost",
+ "tensor_io",
  "tokio",
  "tonic",
  "tonic-prost",

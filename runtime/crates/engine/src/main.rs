@@ -23,6 +23,8 @@ async fn main() -> Result<()> {
         *address = Some(value.parse::<SocketAddr>().with_context(invalid_address)?);
     }
     let runtime_addr = runtime_addr.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 50061)));
+    let tensor_io_addr =
+        tensor_io_addr.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 50071)));
 
     let mut signal_result = Ok(());
     engine::serve(runtime_addr, tensor_io_addr, async {

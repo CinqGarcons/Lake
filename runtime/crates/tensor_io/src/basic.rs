@@ -25,9 +25,11 @@ use proto::{Ack, TioStep};
 const MAX_MESSAGE_SIZE: usize = 3 * 1024 * 1024 * 1024;
 
 /// Disconnected state (<https://cliffle.com/blog/rust-typestate/>)
+#[derive(Debug)]
 pub struct Disconnected;
 
 /// Serving state (<https://cliffle.com/blog/rust-typestate/>)
+#[derive(Debug)]
 pub struct Serving {
     thread: JoinHandle<Result<()>>,
     rx: mpsc::Receiver<TioStep>,
@@ -68,6 +70,7 @@ impl CliState for Disconnected {}
 impl CliState for Connected {}
 
 /// Minimal tensor_io::Sender and tensor_io::Receiver implementation. No compression.
+#[derive(Debug)]
 pub struct TensorIO<S = Disconnected, C = Disconnected>
 where
     S: SrvState,
@@ -94,9 +97,13 @@ impl Default for TensorIO<Disconnected> {
 }
 
 impl<S: SrvState> Connect for TensorIO<S, Disconnected> {
+    type Existing = TensorIO<S, Disconnected>;
     type Output = TensorIO<S, Connected>;
 
-    fn connect(self, downstream: SocketAddr) -> Result<Self::Output> {
+    fn connect(
+        self,
+        downstream: SocketAddr,
+    ) -> Result<Self::Output, (Self::Existing, anyhow::Error)> {
         // Starts the client in a separate thread. It needs to be isolated to its own thread, as
         // tonic needs to be used in a tokio event loop, but this part of Lake is mostly
         // synchronous, so this avoids the tokio async event loop spreading to every consumer of
@@ -104,9 +111,14 @@ impl<S: SrvState> Connect for TensorIO<S, Disconnected> {
         let (connection, ready) = start_client(downstream);
 
         // Wait for the client thread to signal that setup completed successfully, or send an error.
-        if let Err(e) = ready.blocking_recv()? {
-            connection.shutdown();
-            return Err(e);
+        match ready.blocking_recv() {
+            Ok(recv) => {
+                if let Err(e) = recv {
+                    connection.shutdown();
+                    return Err((self, e));
+                }
+            }
+            Err(e) => return Err((self, e.into())),
         }
 
         Ok(TensorIO {
@@ -117,9 +129,13 @@ impl<S: SrvState> Connect for TensorIO<S, Disconnected> {
 }
 
 impl<C: CliState> Serve for TensorIO<Disconnected, C> {
+    type Existing = TensorIO<Disconnected, C>;
     type Output = TensorIO<Serving, C>;
 
-    fn serve(self, serve_on: SocketAddr) -> Result<(Self::Output, SocketAddr)> {
+    fn serve(
+        self,
+        serve_on: SocketAddr,
+    ) -> Result<(Self::Output, SocketAddr), (Self::Existing, anyhow::Error)> {
         // Starts the server in a separate thread. It needs to be isolated to its own thread, as
         // tonic needs to be used in a tokio event loop, but this part of Lake is mostly
         // synchronous, so this avoids the tokio async event loop spreading to every consumer of
@@ -127,12 +143,15 @@ impl<C: CliState> Serve for TensorIO<Disconnected, C> {
         let (server, ready) = start_server(serve_on);
 
         // Wait for the server thread to signal that setup completed successfully, or send an error.
-        let addr = match ready.blocking_recv()? {
-            Ok(a) => a,
-            Err(e) => {
-                server.shutdown();
-                return Err(e);
-            }
+        let addr = match ready.blocking_recv() {
+            Ok(recv) => match recv {
+                Ok(a) => a,
+                Err(e) => {
+                    server.shutdown();
+                    return Err((self, e));
+                }
+            },
+            Err(e) => return Err((self, e.into())),
         };
 
         Ok((
@@ -206,6 +225,36 @@ impl<C: CliState> Receiver for TensorIO<Serving, C> {
             request_id: step.request_id,
             temperature: step.temperature,
         })
+    }
+}
+
+// TODO: This is POC jank. Either remove or integrate properly
+impl<C: CliState> TensorIO<Serving, C> {
+    /// Returns the next step if it is available. If not available, returns None.
+    pub fn try_recv(&mut self) -> Option<Step> {
+        if let Ok(step) = self.srv.rx.try_recv() {
+            return Some(Step {
+                activations: Tensor {
+                    ne: [step.ne_0, step.ne_1, step.ne_2, step.ne_3],
+                    nb: [step.nb_0, step.nb_1, step.nb_2, step.nb_3],
+                    data: step.data,
+                    dtype: step.dtype,
+                },
+                request_id: step.request_id,
+                temperature: step.temperature,
+            });
+        }
+
+        None
+    }
+
+    /// Drains the receiver until nothing more is available. Discards received data.
+    pub fn drain(&mut self) {
+        loop {
+            if self.srv.rx.try_recv().is_err() {
+                break;
+            }
+        }
     }
 }
 
@@ -480,6 +529,40 @@ mod tests {
         let output_step = tio.recv().unwrap();
 
         assert_eq!(dummy_step, output_step);
+
+        let tio = tio.disconnect();
+        tio.stop_srv();
+    }
+
+    #[rstest]
+    fn drain_discards_queued_steps(
+        #[from(tensor_io)] tio: TensorIO,
+        #[from(dummy_step)] base_step: Step,
+    ) {
+        let mut stale_step = base_step.clone();
+        stale_step.request_id = "stale".to_owned();
+        let mut fresh_step = base_step;
+        fresh_step.request_id = "fresh".to_owned();
+
+        let (tio, addr) = tio.serve(([127, 0, 0, 1], 0).into()).unwrap();
+        let mut tio = tio.connect(addr).unwrap();
+
+        // Draining an empty receiver must return immediately.
+        tio.drain();
+        assert!(tio.try_recv().is_none());
+
+        // The engine's worker stops draining a node's receiver only while the node runs, so a
+        // step can sit in the receiver queue here. Give it a moment to cross from the client
+        // thread before draining it away.
+        tio.send(stale_step.clone()).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        tio.drain();
+        assert!(tio.try_recv().is_none());
+
+        // Draining must leave the receiver usable: the next round trip delivers only the new
+        // step, never the drained one.
+        tio.send(fresh_step.clone()).unwrap();
+        assert_eq!(fresh_step, tio.recv().unwrap());
 
         let tio = tio.disconnect();
         tio.stop_srv();
