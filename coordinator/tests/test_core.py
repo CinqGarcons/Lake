@@ -115,6 +115,18 @@ def test_leader_call_restarts_the_timeout(member, clock):
     assert member.check_leader() is False
 
 
+def test_long_load_does_not_count_against_the_timeout(member, runtime, clock):
+    """A load longer than LEADER_TIMEOUT does not make the node leave right after it finishes."""
+
+    def slow_load(*_args):
+        clock.now += LEADER_TIMEOUT + 1
+
+    runtime.load.side_effect = slow_load
+    member.load_partition(LEADER, "m.gguf", 1, 13, OTHER, OTHER)
+
+    assert member.check_leader() is False
+
+
 def test_check_leader_shuts_down_after_timeout(member, runtime, clock):
     """No call from the leader for LEADER_TIMEOUT unloads the partition and leaves the network."""
     member.load_partition(LEADER, "m.gguf", 1, 13, OTHER, OTHER)

@@ -225,6 +225,8 @@ class Core:
                 with contextlib.suppress(Exception):
                     self.runtime.unload()
                 raise LoadFailed(str(error)) from error
+            finally:
+                self.last_leader_query = self.clock()
             self.member_state = MemberState.LOADED
             self.model_file = model_file
             self.first_unit = first_unit
