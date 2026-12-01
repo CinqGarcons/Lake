@@ -46,7 +46,7 @@ enum Command {
     Metrics(Reply<MetricsResponse>),
     SubmitStep(String, Vec<i32>, Reply<i32>),
     Shutdown,
-    EndRequest(EndRequestRequest, Reply<Empty>),
+    EndRequest((), Reply<Empty>),
 }
 
 #[derive(Default)]
@@ -123,6 +123,13 @@ impl Runtime for RuntimeService {
 
     async fn metrics(&self, _request: Request<Empty>) -> Result<Response<MetricsResponse>, Status> {
         self.call(Command::Metrics).await
+    }
+
+    async fn end_request(
+        &self,
+        _request: Request<EndRequestRequest>,
+    ) -> Result<Response<Empty>, Status> {
+        self.call(|reply| Command::EndRequest((), reply)).await
     }
 
     async fn generate(
