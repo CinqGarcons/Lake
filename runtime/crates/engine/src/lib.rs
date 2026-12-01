@@ -27,6 +27,7 @@ mod proto {
 use proto::runtime_server::{Runtime, RuntimeServer};
 use proto::{
     Empty,
+    EndRequestRequest,
     GenerateRequest,
     GenerateResponse,
     LoadRequest,
@@ -45,6 +46,7 @@ enum Command {
     Metrics(Reply<MetricsResponse>),
     SubmitStep(String, Vec<i32>, Reply<i32>),
     Shutdown,
+    EndRequest(EndRequestRequest, Reply<Empty>),
 }
 
 #[derive(Default)]
@@ -332,6 +334,10 @@ impl WorkerState {
         Ok(Empty {})
     }
 
+    fn end_request(&self) -> Result<Empty, Status> {
+        Ok(Empty {})
+    }
+
     fn submit_step(&mut self, id: String, tokens: Vec<i32>, reply: Reply<i32>) {
         if reply.is_closed() {
             return;
@@ -450,6 +456,7 @@ impl WorkerState {
     }
 
     fn forward_step(&mut self, next_step: Step) -> Result<(), Status> {
+        println!("Running step for request {}", next_step.request_id);
         let model = if let Some(model) = &self.model {
             model
         } else {
@@ -603,6 +610,9 @@ fn start_worker(
                                 state.submit_step(id, tokens, reply)
                             }
                             Command::Shutdown => break,
+                            Command::EndRequest(_, reply) => {
+                                let _ = reply.send(state.end_request());
+                            }
                         }
                     }
                     Err(TryRecvError::Disconnected) => {
