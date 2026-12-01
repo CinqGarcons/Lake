@@ -450,6 +450,7 @@ impl WorkerState {
     }
 
     fn forward_step(&mut self, next_step: Step) -> Result<(), Status> {
+        println!("Running step for request {}", next_step.request_id);
         let model = if let Some(model) = &self.model {
             model
         } else {
