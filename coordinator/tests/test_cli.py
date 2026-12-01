@@ -164,6 +164,7 @@ def test_run_leader_injects_generation_dependencies_and_runs_chat_loop(monkeypat
     coordinator = Mock()
     coordinator.device_dict = {}
     coordinator.current_scheme = ()
+    coordinator.last_response_tokens = 1
 
     def serve_request(request):
         requests.append(request)

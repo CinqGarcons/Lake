@@ -262,7 +262,12 @@ def run_leader(
                 file=sys.stderr,
             )
 
-        run_prompt_loop(coordinator.serve_request, prompt, max_tokens)
+        run_prompt_loop(
+            coordinator.serve_request,
+            prompt,
+            max_tokens,
+            count_tokens=lambda: coordinator.last_response_tokens,
+        )
         exit_code = 0
     except NotImplementedError:
         print("lake leader: Coordinator.serve_request is not implemented yet", file=sys.stderr)
@@ -284,18 +289,37 @@ def run_prompt_loop(
     serve_request: Callable[[Request], Generator[str]],
     first_prompt: str,
     max_tokens: int,
+    count_tokens: Callable[[], int] | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> None:
-    """Serve the initial prompt and subsequent user prompts with accumulated chat history."""
+    """
+    Serve the initial prompt and subsequent user prompts with accumulated chat history.
+
+    After each answer, prints how long it took to stderr (see describe_answer_timing).
+    count_tokens returns how many tokens the last answer had; without it, the token count
+    and rate are left out.
+    """
     messages = [ChatMessage("user", first_prompt)]
     while True:
         request = Request(messages=tuple(messages), max_tokens=max_tokens, temperature=0.0)
         response: list[str] = []
+        started = clock()
+        first_text_at = None
         stream = serve_request(request)
         with contextlib.closing(stream):
             for text in stream:
+                if first_text_at is None:
+                    first_text_at = clock()
                 print(text, end="", flush=True)
                 response.append(text)
         print()
+        finished = clock()
+        tokens = count_tokens() if count_tokens is not None else None
+        first_text_seconds = None if first_text_at is None else first_text_at - started
+        print(
+            f"lake leader: {describe_answer_timing(tokens, finished - started, first_text_seconds)}",
+            file=sys.stderr,
+        )
         messages.append(ChatMessage("assistant", "".join(response)))
 
         try:
@@ -305,6 +329,29 @@ def run_prompt_loop(
         if prompt == "/quit":
             return
         messages.append(ChatMessage("user", prompt))
+
+
+def describe_answer_timing(
+    tokens: int | None, total_seconds: float, first_text_seconds: float | None
+) -> str:
+    """
+    Describe how long an answer took, for example
+    "87 tokens in 4.10 s - first after 0.38 s - 21.2 tokens/s".
+
+    The first text waits for the whole prompt to be processed, so the rate is measured after it:
+    it is the generation speed. tokens is None when the count is unknown.
+    """
+    if tokens is None:
+        summary = f"answered in {total_seconds:.2f} s"
+    else:
+        summary = f"{tokens} tokens in {total_seconds:.2f} s"
+    if first_text_seconds is None:
+        return f"{summary} - no text"
+    summary += f" - first after {first_text_seconds:.2f} s"
+    generating_seconds = total_seconds - first_text_seconds
+    if tokens is not None and tokens > 1 and generating_seconds > 0:
+        summary += f" - {(tokens - 1) / generating_seconds:.1f} tokens/s"
+    return summary
 
 
 def start_local_core(
