@@ -101,6 +101,8 @@ class Coordinator:
         self.runtime_address = runtime_address
         self.tokenizer = tokenizer
         self.request_lock = threading.Lock()
+        self.last_response_tokens = 0
+        """How many tokens the most recent serve_request generated, not counting the end token."""
 
     def init(self, device: DeviceID) -> None:
         """Start as the leader device, with no model loaded."""
@@ -267,9 +269,11 @@ class Coordinator:
                 temperature=x.temperature,
             )
             decoder = DecodeStream(skip_special_tokens=True)
+            self.last_response_tokens = 0
             try:
                 with closing(tokens):
                     for token in tokens:
+                        self.last_response_tokens += 1
                         text = decoder.step(tokenizer, token)
                         if text:
                             yield text

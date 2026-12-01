@@ -136,6 +136,30 @@ def test_run_prompt_loop_keeps_user_and_assistant_history(monkeypatch, capsys):
     assert capsys.readouterr().out == "answer-1\nanswer-2\n"
 
 
+def test_run_prompt_loop_prints_answer_timing(monkeypatch, capsys):
+    """After an answer, the leader reports its token count, first-text delay and token rate."""
+    times = iter((10.0, 10.5, 14.5))  # request sent, first text, answer finished
+
+    def serve_request(request: Request):
+        yield "Hello"
+        yield " world"
+
+    def read_eof(prompt: str) -> str:
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", read_eof)
+
+    run_prompt_loop(
+        serve_request, "hi", max_tokens=8, count_tokens=lambda: 81, clock=lambda: next(times)
+    )
+
+    output = capsys.readouterr()
+    assert output.out == "Hello world\n"
+    assert (
+        output.err == "lake leader: 81 tokens in 4.50 s; first after 0.50 s, then 20.0 tokens/s\n"
+    )
+
+
 def test_run_prompt_loop_stops_at_eof(monkeypatch, capsys):
     """Treat EOF as a normal end to the interactive session."""
     requests: list[Request] = []
@@ -164,6 +188,7 @@ def test_run_leader_injects_generation_dependencies_and_runs_chat_loop(monkeypat
     coordinator = Mock()
     coordinator.device_dict = {}
     coordinator.current_scheme = ()
+    coordinator.last_response_tokens = 1
 
     def serve_request(request):
         requests.append(request)
