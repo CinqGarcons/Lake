@@ -302,3 +302,6 @@ coordinator/.venv/
 coordinator/src/lake/coordination_pb2.py
 coordinator/src/lake/coordination_pb2.pyi
 coordinator/src/lake/coordination_pb2_grpc.py
+coordinator/src/lake/runtime_pb2.py
+coordinator/src/lake/runtime_pb2.pyi
+coordinator/src/lake/runtime_pb2_grpc.py
