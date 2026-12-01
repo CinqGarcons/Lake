@@ -170,6 +170,7 @@ name = "engine"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "futures-util",
  "ggml_rs",
  "prost",
  "tensor_io",
