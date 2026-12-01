@@ -1,13 +1,16 @@
 //! The engine crate contains the logic for Lake's inference engine.
 
 use std::future::Future;
-use std::io;
 use std::net::SocketAddr;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
-use ggml_rs::{InvalidPartitionRange, Model};
+use ggml_rs::{InvalidPartitionRange, KvCache, Model};
+use tensor_io::basic::TensorIO;
+use tensor_io::{Connect, Disconnect, Sender, Serve, Step, basic};
 use tokio::net::TcpListener;
+use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot};
 use tonic::transport::Server;
 use tonic::transport::server::TcpIncoming;
@@ -30,6 +33,14 @@ enum Command {
     Unload(Reply<Empty>),
     Metrics(Reply<MetricsResponse>),
     Shutdown,
+}
+
+#[derive(Default)]
+enum Tio {
+    #[default]
+    Transitioning,
+    Disconnected(TensorIO<basic::Serving, basic::Disconnected>),
+    Connected(TensorIO<basic::Serving, basic::Connected>),
 }
 
 struct RuntimeService {
@@ -89,11 +100,28 @@ impl Runtime for RuntimeService {
 #[derive(Default)]
 struct WorkerState {
     model: Option<Model>,
+    kv_cache: Option<KvCache>,
     neighbours: Option<(SocketAddr, SocketAddr)>,
     started: bool,
+    tio: Tio,
 }
 
 impl WorkerState {
+    fn new(tio_addr: SocketAddr) -> Result<Self> {
+        let tio = match TensorIO::new().serve(tio_addr) {
+            Ok((t, _)) => t,
+            Err((_, e)) => return Err(e),
+        };
+
+        Ok(Self {
+            model: None,
+            kv_cache: None,
+            neighbours: None,
+            started: false,
+            tio: Tio::Disconnected(tio),
+        })
+    }
+
     fn require_idle(&self) -> Result<(), Status> {
         if self.started {
             return Err(Status::failed_precondition("runtime already started"));
@@ -124,7 +152,14 @@ impl WorkerState {
                 Status::internal(format!("could not load model: {error}"))
             }
         })?;
+
+        // TODO: A new kv_cache should be created, or existing one cleared for each unique request.
+        let kv_cache = model
+            .new_cache(20000)
+            .map_err(|e| Status::internal(format!("could not create kv_cache: {e}")))?;
+
         self.model = Some(model);
+        self.kv_cache = Some(kv_cache);
         Ok(Empty {})
     }
 
@@ -141,10 +176,37 @@ impl WorkerState {
         if self.model.is_none() {
             return Err(Status::failed_precondition("no model loaded"));
         }
-        if self.neighbours.is_none() {
+        let (_, next) = if let Some(neighbors) = self.neighbours {
+            neighbors
+        } else {
             return Err(Status::failed_precondition("neighbours not configured"));
+        };
+
+        let tio = std::mem::take(&mut self.tio);
+
+        let conn_result = match tio {
+            Tio::Connected(tensorio) => tensorio.disconnect().connect(next),
+            Tio::Disconnected(tensorio) => tensorio.connect(next),
+            Tio::Transitioning => {
+                return Err(Status::internal(
+                    "internal TensorIO is in a poisoned state, this should never happen",
+                ));
+            }
+        };
+
+        match conn_result {
+            Ok(tio) => {
+                self.tio = Tio::Connected(tio);
+            }
+            Err((tio, e)) => {
+                self.tio = Tio::Disconnected(tio);
+                return Err(Status::not_found(format!(
+                    "could not connect to remote server: {}",
+                    e
+                )));
+            }
         }
-        // Starting the Tensor I/O pipeline belongs to the next slice.
+
         self.started = true;
         Ok(Empty {})
     }
@@ -161,6 +223,7 @@ impl WorkerState {
         }
         self.model = None;
         self.neighbours = None;
+        self.kv_cache = None;
         Ok(Empty {})
     }
 }
@@ -181,7 +244,7 @@ fn parse_neighbour(value: &str, field: &str) -> Result<SocketAddr, Status> {
 /// `tensor_io_addr` specifies this node's future peer-facing listener.
 pub async fn serve(
     addr: SocketAddr,
-    tensor_io_addr: Option<SocketAddr>,
+    tensor_io_addr: SocketAddr,
     shutdown: impl Future<Output = ()>,
 ) -> Result<()> {
     ensure!(
@@ -190,14 +253,18 @@ pub async fn serve(
     );
     let listener = TcpListener::bind(addr).await?;
     eprintln!("Lake Runtime listening on {}", listener.local_addr()?);
-    if let Some(tensor_io_addr) = tensor_io_addr {
-        eprintln!("Lake Tensor I/O bind address is {tensor_io_addr} (listener deferred)");
-    }
-    serve_listener(listener, shutdown).await
+    serve_listener(listener, shutdown, tensor_io_addr).await
 }
 
-async fn serve_listener(listener: TcpListener, shutdown: impl Future<Output = ()>) -> Result<()> {
-    let (commands, worker) = start_worker()?;
+async fn serve_listener(
+    listener: TcpListener,
+    shutdown: impl Future<Output = ()>,
+    tio_addr: SocketAddr,
+) -> Result<()> {
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let (commands, worker) = start_worker(ready_tx, tio_addr)?;
+    ready_rx.await??;
+
     let service = RuntimeService {
         commands: commands.clone(),
     };
@@ -212,37 +279,129 @@ async fn serve_listener(listener: TcpListener, shutdown: impl Future<Output = ()
     worker_result
 }
 
-fn start_worker() -> io::Result<(mpsc::Sender<Command>, JoinHandle<()>)> {
+fn start_worker(
+    ready: oneshot::Sender<Result<()>>,
+    tio_addr: SocketAddr,
+) -> Result<(mpsc::Sender<Command>, JoinHandle<()>)> {
     let (commands, mut pending) = mpsc::channel(1);
     let worker = thread::Builder::new()
         .name("lake-engine-worker".into())
         .spawn(move || {
-            let mut state = WorkerState::default();
-            while let Some(command) = pending.blocking_recv() {
-                match command {
-                    Command::Load(request, reply) => {
-                        let _ = reply.send(state.load(request));
+            let mut state = match WorkerState::new(tio_addr) {
+                Ok(s) => s,
+                Err(e) => {
+                    let _ = ready.send(Err(e));
+                    return;
+                }
+            };
+
+            let _ = ready.send(Ok(()));
+
+            // TODO: POC jank. Get rid of this round-robin spinlock.
+            let mut did_something = false;
+            loop {
+                if !did_something {
+                    std::thread::sleep(Duration::new(0, 1000000));
+                }
+                did_something = false;
+
+                match pending.try_recv() {
+                    Ok(command) => {
+                        did_something = true;
+                        match command {
+                            Command::Load(request, reply) => {
+                                let _ = reply.send(state.load(request));
+                            }
+                            Command::SetNeighbours(request, reply) => {
+                                let _ = reply.send(state.set_neighbours(request));
+                            }
+                            Command::Start(reply) => {
+                                let _ = reply.send(state.start());
+                            }
+                            Command::Stop(reply) => {
+                                let _ = reply.send(Ok(state.stop()));
+                            }
+                            Command::Unload(reply) => {
+                                let _ = reply.send(state.unload());
+                            }
+                            Command::Metrics(reply) => {
+                                let _ = reply.send(Ok(MetricsResponse {
+                                    // Memory is unmeasured in this slice. The proto has no unknown value.
+                                    free_memory_bytes: 0,
+                                    token_rate: 0.0,
+                                }));
+                            }
+                            Command::Shutdown => break,
+                        }
                     }
-                    Command::SetNeighbours(request, reply) => {
-                        let _ = reply.send(state.set_neighbours(request));
+                    Err(TryRecvError::Disconnected) => {
+                        state.stop();
+                        let _ = state.unload();
+                        break;
                     }
-                    Command::Start(reply) => {
-                        let _ = reply.send(state.start());
+                    _ => {}
+                }
+
+                if state.started {
+                    let tensorio = match &mut state.tio {
+                        Tio::Transitioning => {
+                            eprintln!("Skipping inference loop: Tio::Transitioning");
+                            continue;
+                        }
+                        Tio::Disconnected(_) => {
+                            eprintln!("Skipping inference loop: Tio::Disconnected");
+                            continue;
+                        }
+                        Tio::Connected(t) => t,
+                    };
+                    let model = if let Some(model) = &state.model {
+                        model
+                    } else {
+                        eprintln!("Skipping inference loop: model is None");
+                        continue;
+                    };
+                    let kv_cache = if let Some(kv_cache) = &mut state.kv_cache {
+                        kv_cache
+                    } else {
+                        eprintln!("Skipping inference loop: kv_cache is None");
+                        continue;
+                    };
+
+                    let next_step = if let Some(s) = tensorio.try_recv() {
+                        s
+                    } else {
+                        continue;
+                    };
+                    let out_step = match model.forward(kv_cache, &next_step.activations) {
+                        Ok(o) => o,
+                        Err(e) => {
+                            eprintln!("Forward pass failure: {e}");
+                            continue;
+                        }
+                    };
+
+                    if let Err(e) = tensorio.send(Step {
+                        activations: out_step,
+                        request_id: next_step.request_id,
+                        temperature: next_step.temperature,
+                    }) {
+                        eprintln!("Failed to send step to next node: {e}");
+                        continue;
                     }
-                    Command::Stop(reply) => {
-                        let _ = reply.send(Ok(state.stop()));
+
+                    did_something = true;
+                } else {
+                    // Drain the upstream when stopped to prevent upstream nodes from blocking on
+                    // send().
+                    match &mut state.tio {
+                        Tio::Connected(t) => {
+                            t.drain();
+                        }
+                        Tio::Disconnected(t) => {
+                            t.drain();
+                        }
+                        _ => {}
                     }
-                    Command::Unload(reply) => {
-                        let _ = reply.send(state.unload());
-                    }
-                    Command::Metrics(reply) => {
-                        let _ = reply.send(Ok(MetricsResponse {
-                            // Memory is unmeasured in this slice. The proto has no unknown value.
-                            free_memory_bytes: 0,
-                            token_rate: 0.0,
-                        }));
-                    }
-                    Command::Shutdown => break,
                 }
             }
         })?;
@@ -275,8 +434,28 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn worker_stops_when_all_command_senders_drop() -> Result<()> {
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let (commands, worker) = start_worker(ready_tx, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        ready_rx.await??;
+
+        // No Shutdown is sent: the worker must notice the closed command channel and exit.
+        drop(commands);
+
+        let joined = timeout(
+            Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || worker.join()),
+        )
+        .await??;
+        joined.map_err(|_| anyhow!("runtime worker panicked"))?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn worker_stops_while_a_command_sender_is_alive() -> Result<()> {
-        let (commands, worker) = start_worker()?;
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let (commands, worker) = start_worker(ready_tx, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        ready_rx.await??;
         let retained_sender = commands.clone();
 
         let stopped = timeout(Duration::from_secs(5), stop_worker(commands, worker)).await;
@@ -294,9 +473,13 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let endpoint = format!("http://{}", listener.local_addr()?);
         let (shutdown, stopped) = oneshot::channel();
-        let server = tokio::spawn(serve_listener(listener, async {
-            let _ = stopped.await;
-        }));
+        let server = tokio::spawn(serve_listener(
+            listener,
+            async {
+                let _ = stopped.await;
+            },
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+        ));
 
         let rpc_result = timeout(Duration::from_secs(15), async {
             let client = RuntimeClient::connect(endpoint).await?;
@@ -365,7 +548,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "needs the pinned SmolLM2-135M-Instruct-Q8_0.gguf model"]
-    async fn loads_partition_and_starts_without_connecting() -> Result<()> {
+    async fn loads_partition_and_starts_with_a_live_peer() -> Result<()> {
         let file = env::var("LAKE_MODEL_135M").unwrap_or_else(|_| {
             concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -404,10 +587,19 @@ mod tests {
                 Code::Internal
             );
 
+            // Start() needs a live TensorIO peer to connect to.
+            // serve() blocks on the server thread's ready signal, so
+            // bind it off the runtime; keep the handle alive for the whole test.
+            let (_peer, peer_addr) = tokio::task::spawn_blocking(|| {
+                TensorIO::new()
+                    .serve(([127, 0, 0, 1], 0).into())
+                    .map_err(|(_tio, error)| error)
+            })
+            .await??;
             client
                 .set_neighbours(SetNeighboursRequest {
                     previous_addr: "127.0.0.1:50071".into(),
-                    next_addr: "127.0.0.1:50072".into(),
+                    next_addr: peer_addr.to_string(),
                 })
                 .await?;
             let invalid_neighbours = SetNeighboursRequest {
@@ -462,5 +654,32 @@ mod tests {
             Ok(())
         })
         .await
+    }
+
+    // Plain #[test]: WorkerState::new blocks on the TIO server's ready channel, which
+    // panics on a tokio runtime thread.
+    #[test]
+    #[ignore = "needs the pinned SmolLM2-135M-Instruct-Q8_0.gguf model"]
+    fn unload_clears_the_kv_cache() -> Result<()> {
+        let file = env::var("LAKE_MODEL_135M").unwrap_or_else(|_| {
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../models/SmolLM2-135M-Instruct-Q8_0.gguf"
+            )
+            .into()
+        });
+        ensure!(Path::new(&file).is_file(), "missing model at {file}");
+
+        let mut state = WorkerState::new(SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        state.load(LoadRequest {
+            file,
+            first_unit: 2,
+            last_unit: 2,
+        })?;
+        assert!(state.kv_cache.is_some());
+
+        state.unload()?;
+        assert!(state.kv_cache.is_none());
+        Ok(())
     }
 }

@@ -57,7 +57,6 @@
 //! ```
 use std::net::SocketAddr;
 
-use anyhow::Result;
 use ggml_rs::Tensor;
 
 pub mod basic;
@@ -82,7 +81,7 @@ pub struct Step {
 pub trait Sender {
     /// Send a step to the downstream node.
     /// May block until the downstream node is ready.
-    fn send(&self, step: Step) -> Result<()>;
+    fn send(&self, step: Step) -> anyhow::Result<()>;
 }
 
 /// A TensorIO receiver.
@@ -94,14 +93,21 @@ pub trait Receiver {
 
 /// Connect the TensorIO client to a receiver server.
 pub trait Connect {
+    /// Existing type (error self-return type);
+    type Existing;
     /// Success return type (TypeState)
     type Output;
     /// Start the TensorIO client to connect to a receiver server.
-    fn connect(self, downstream: SocketAddr) -> Result<Self::Output>;
+    fn connect(
+        self,
+        downstream: SocketAddr,
+    ) -> Result<Self::Output, (Self::Existing, anyhow::Error)>;
 }
 
 /// Start the TensorIO server.
 pub trait Serve {
+    /// Existing type (error self-return type);
+    type Existing;
     /// Success return type (TypeState)
     type Output;
     /// Start the TensorIO server.
@@ -110,7 +116,10 @@ pub trait Serve {
     ///
     /// Returns a result with the new TensorIO struct, and the resulting address
     /// it was bound to.
-    fn serve(self, serve_on: SocketAddr) -> Result<(Self::Output, SocketAddr)>;
+    fn serve(
+        self,
+        serve_on: SocketAddr,
+    ) -> Result<(Self::Output, SocketAddr), (Self::Existing, anyhow::Error)>;
 }
 
 /// Disconnect the TensorIO client from its receiver server.
