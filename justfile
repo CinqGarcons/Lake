@@ -30,9 +30,17 @@ generate-coordinator-proto:
 
 test: test-runtime test-coordinator
 
+heavy: test-runtime-heavy
+
+test-full: test heavy
+
 [working-directory: 'runtime']
 test-runtime: ggml-submodule
 	cargo test --workspace
+
+[working-directory: 'runtime']
+test-runtime-heavy: ggml-submodule
+	cargo test -- --ignored --test-threads=1
 
 [working-directory: 'coordinator']
 test-coordinator: generate-coordinator-proto
