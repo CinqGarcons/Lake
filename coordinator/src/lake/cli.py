@@ -335,22 +335,22 @@ def describe_answer_timing(
     tokens: int | None, total_seconds: float, first_text_seconds: float | None
 ) -> str:
     """
-    Describe how long an answer took, for example "87 tokens in 4.10 s; first after 0.38 s,
-    then 21.2 tokens/s".
+    Describe how long an answer took, for example
+    "87 tokens in 4.10 s - first after 0.38 s - 21.2 tokens/s".
 
-    The first text waits for the whole prompt to be processed, so the rate after it is the
-    generation speed. tokens is None when the count is unknown.
+    The first text waits for the whole prompt to be processed, so the rate is measured after it:
+    it is the generation speed. tokens is None when the count is unknown.
     """
     if tokens is None:
         summary = f"answered in {total_seconds:.2f} s"
     else:
         summary = f"{tokens} tokens in {total_seconds:.2f} s"
     if first_text_seconds is None:
-        return f"{summary}; no text"
-    summary += f"; first after {first_text_seconds:.2f} s"
+        return f"{summary} - no text"
+    summary += f" - first after {first_text_seconds:.2f} s"
     generating_seconds = total_seconds - first_text_seconds
     if tokens is not None and tokens > 1 and generating_seconds > 0:
-        summary += f", then {(tokens - 1) / generating_seconds:.1f} tokens/s"
+        summary += f" - {(tokens - 1) / generating_seconds:.1f} tokens/s"
     return summary
 
 
