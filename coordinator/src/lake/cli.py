@@ -316,10 +316,9 @@ def run_prompt_loop(
         finished = clock()
         tokens = count_tokens() if count_tokens is not None else None
         first_text_seconds = None if first_text_at is None else first_text_at - started
-        print(
-            f"lake leader: {describe_answer_timing(tokens, finished - started, first_text_seconds)}",
-            file=sys.stderr,
-        )
+        timing = describe_answer_timing(tokens, finished - started, first_text_seconds)
+        # Blank lines set the summary apart from the answer above and the next prompt below.
+        print(f"\nlake leader: {timing}\n", file=sys.stderr)
         messages.append(ChatMessage("assistant", "".join(response)))
 
         try:
