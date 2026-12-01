@@ -151,6 +151,9 @@ impl Runtime for RuntimeService {
             generation,
             None::<String>,
         );
+
+        println!("lake/engine: Starting response generation");
+
         let responses = stream::try_unfold(
             state,
             |(service, mut input, generation, caller_id)| async move {
@@ -314,6 +317,7 @@ impl WorkerState {
         }
 
         self.started = true;
+        println!("lake/engine: Started inference loop");
         Ok(Empty {})
     }
 
