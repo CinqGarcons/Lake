@@ -51,7 +51,7 @@ STATUS_INTERVAL = 1.0
 
 HEARTBEAT_INTERVAL = 5.0
 """
-Seconds between the leader's ReportHealth calls to each node once the model is loaded.
+Seconds between the leader's ReportHealth calls to each node, from just before the model loads.
 
 Each call restarts the node's LEADER_TIMEOUT, so a node does not decide the leader has failed
 while the leader is busy generating. It must stay well under LEADER_TIMEOUT.
@@ -222,8 +222,8 @@ def run_leader(
             print(f"lake leader: could not invite {', '.join(unreachable)}", file=sys.stderr)
             return exit_code
 
-        coordinator.load_model(model_file)
         heartbeat.start()
+        coordinator.load_model(model_file)
         for segment in coordinator.current_scheme:
             print(
                 f"lake leader: {segment.node} runs units {segment.first}-{segment.last}",
