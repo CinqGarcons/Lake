@@ -9,6 +9,7 @@ license = { workspace = true }
 
 [dependencies]
 anyhow = { workspace = true }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 ggml_rs = { workspace = true }
 tensor_io = { workspace = true }
 prost = { workspace = true }

@@ -3,26 +3,36 @@
 use std::future::Future;
 use std::mem::size_of;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
+use futures_util::stream;
 use ggml_rs::{InvalidPartitionRange, KvCache, Model, Tensor};
 use tensor_io::basic::TensorIO;
 use tensor_io::{Connect, Disconnect, Sender, Serve, Step, basic};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::error::TryRecvError;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot};
+use tonic::codegen::BoxStream;
 use tonic::transport::Server;
 use tonic::transport::server::TcpIncoming;
-use tonic::{Request, Response, Status};
+use tonic::{Request, Response, Status, Streaming};
 
 mod proto {
     tonic::include_proto!("lake.runtime.v1");
 }
 
 use proto::runtime_server::{Runtime, RuntimeServer};
-use proto::{Empty, LoadRequest, MetricsResponse, SetNeighboursRequest};
+use proto::{
+    Empty,
+    GenerateRequest,
+    GenerateResponse,
+    LoadRequest,
+    MetricsResponse,
+    SetNeighboursRequest,
+};
 
 type Reply<T> = oneshot::Sender<Result<T, Status>>;
 
@@ -45,15 +55,20 @@ enum Tio {
     Connected(TensorIO<basic::Serving, basic::Connected>),
 }
 
+#[derive(Clone)]
 struct RuntimeService {
     commands: mpsc::Sender<Command>,
+    generation: Arc<Mutex<u64>>,
 }
 
 impl RuntimeService {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the Generate handler will submit steps here")
-    )]
+    fn new(commands: mpsc::Sender<Command>) -> Self {
+        Self {
+            commands,
+            generation: Arc::default(),
+        }
+    }
+
     async fn submit_step(&self, request_id: String, token_ids: Vec<i32>) -> Result<i32, Status> {
         self.call(|reply| Command::SubmitStep(request_id, token_ids, reply))
             .await
@@ -106,6 +121,71 @@ impl Runtime for RuntimeService {
 
     async fn metrics(&self, _request: Request<Empty>) -> Result<Response<MetricsResponse>, Status> {
         self.call(Command::Metrics).await
+    }
+
+    async fn generate(
+        &self,
+        request: Request<Streaming<GenerateRequest>>,
+    ) -> Result<Response<BoxStream<GenerateResponse>>, Status> {
+        let mut generation = self
+            .generation
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| Status::resource_exhausted("a Generate stream is already active"))?;
+        *generation += 1;
+
+        // Own the guard in the stream state so EOF, an error, or a dropped stream releases it.
+        // The generation is the worker's request ID, even when clients reuse their own IDs.
+        let state = (
+            self.clone(),
+            request.into_inner(),
+            generation,
+            None::<String>,
+        );
+        let responses = stream::try_unfold(
+            state,
+            |(service, mut input, generation, caller_id)| async move {
+                let Some(GenerateRequest {
+                    request_id,
+                    token_ids,
+                    ..
+                }) = input.message().await?
+                else {
+                    return Ok(None);
+                };
+                if let Some(caller_id) = caller_id {
+                    if request_id != caller_id {
+                        return Err(Status::invalid_argument(
+                            "request ID changed within the stream",
+                        ));
+                    }
+                    if token_ids.len() != 1 {
+                        return Err(Status::invalid_argument(
+                            "expected one token ID after the prompt",
+                        ));
+                    }
+                } else if request_id.is_empty() || token_ids.is_empty() {
+                    return Err(Status::invalid_argument(
+                        "a request ID and prompt tokens are required",
+                    ));
+                }
+
+                // submit_step uses the worker's greedy path. Wait for its token before reading again.
+                let token_id = service
+                    .submit_step(generation.to_string(), token_ids)
+                    .await?;
+                let response = GenerateResponse {
+                    request_id: request_id.clone(),
+                    token_id,
+                    stage_compute_ms: Vec::new(),
+                };
+                Ok(Some((
+                    response,
+                    (service, input, generation, Some(request_id)),
+                )))
+            },
+        );
+        Ok(Response::new(Box::pin(responses)))
     }
 }
 
@@ -455,9 +535,7 @@ async fn serve_listener(
     let (commands, worker) = start_worker(ready_tx, tio_addr)?;
     ready_rx.await??;
 
-    let service = RuntimeService {
-        commands: commands.clone(),
-    };
+    let service = RuntimeService::new(commands.clone());
 
     let server_result = Server::builder()
         .add_service(RuntimeServer::new(service))
@@ -614,7 +692,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "needs the pinned SmolLM2-135M-Instruct-Q8_0.gguf model"]
-    async fn greedy_tokens_round_trip_between_two_workers() -> Result<()> {
+    async fn generate_round_trips_greedy_tokens_between_two_workers() -> Result<()> {
         // SmolLM2's llama.cpp fixture in ggml_rs/tests/model.rs.
         let prompt = vec![
             1, 4093, 198, 1780, 314, 260, 3575, 282, 4649, 47, 2, 198, 1, 520, 9531, 198,
@@ -633,12 +711,18 @@ mod tests {
         let (b_ready, b_addr) = oneshot::channel();
         let (b, b_worker) = start_worker(b_ready, ([127, 0, 0, 1], 0).into())?;
         let (a_service, b_service) = (
-            RuntimeService {
-                commands: a.clone(),
-            },
-            RuntimeService {
-                commands: b.clone(),
-            },
+            RuntimeService::new(a.clone()),
+            RuntimeService::new(b.clone()),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}", listener.local_addr()?);
+        let (shutdown, stopped) = oneshot::channel();
+        let server = tokio::spawn(
+            Server::builder()
+                .add_service(RuntimeServer::new(a_service.clone()))
+                .serve_with_incoming_shutdown(TcpIncoming::from(listener), async {
+                    let _ = stopped.await;
+                }),
         );
 
         let result = timeout(Duration::from_secs(120), async {
@@ -670,25 +754,70 @@ mod tests {
                 node.call(Command::Start).await?;
             }
 
-            let first = a_service
-                .submit_step("request".into(), prompt.clone())
-                .await?;
-            let second = a_service.submit_step("request".into(), vec![first]).await?;
-            assert_eq!([first, second], [504, 3575]);
-            assert_eq!(
-                a_service.submit_step("new-request".into(), prompt).await?,
-                first
-            );
+            let mut client = RuntimeClient::connect(endpoint).await?;
+            let request = |token_ids| GenerateRequest {
+                request_id: "request".into(),
+                token_ids,
+                temperature: 0.7,
+            };
+            let (send, mut input) = mpsc::channel(1);
+            send.send(request(prompt.clone())).await?;
+            let mut tokens = client
+                .generate(stream::poll_fn(move |cx| input.poll_recv(cx)))
+                .await?
+                .into_inner();
+            let first = tokens.message().await?.context("missing first token")?;
+            assert_eq!((&*first.request_id, first.token_id), ("request", 504));
+            assert!(first.stage_compute_ms.is_empty());
+
+            send.send(request(vec![first.token_id])).await?;
+            drop(send);
+            let second = tokens.message().await?.context("missing feedback token")?;
+            assert_eq!((&*second.request_id, second.token_id), ("request", 3575));
+            assert!(tokens.message().await?.is_none());
+
+            let mut next = client
+                .generate(stream::iter([request(prompt.clone())]))
+                .await?
+                .into_inner();
+            assert_eq!(next.message().await?, Some(first));
+            assert!(next.message().await?.is_none());
+
+            for (feedback, expected) in [
+                (
+                    GenerateRequest {
+                        request_id: "other".into(),
+                        ..request(vec![504])
+                    },
+                    "request ID changed within the stream",
+                ),
+                (
+                    request(vec![504, 504]),
+                    "expected one token ID after the prompt",
+                ),
+            ] {
+                let mut tokens = client
+                    .generate(stream::iter([request(prompt.clone()), feedback]))
+                    .await?
+                    .into_inner();
+                assert_eq!(tokens.message().await?.unwrap().token_id, 504);
+                let error = tokens.message().await.unwrap_err();
+                assert_eq!(error.code(), Code::InvalidArgument);
+                assert_eq!(error.message(), expected);
+            }
+
             Ok::<(), anyhow::Error>(())
         })
         .await;
 
-        let (a_stopped, b_stopped) = timeout(Duration::from_secs(5), async {
-            tokio::join!(stop_worker(a, a_worker), stop_worker(b, b_worker))
+        let _ = shutdown.send(());
+        let (a_stopped, b_stopped, server_stopped) = timeout(Duration::from_secs(5), async {
+            tokio::join!(stop_worker(a, a_worker), stop_worker(b, b_worker), server)
         })
         .await?;
         a_stopped?;
         b_stopped?;
+        server_stopped??;
         result.context("timed out waiting for the two-worker inference sequence")?
     }
 
@@ -751,6 +880,62 @@ mod tests {
         server_result??;
 
         rpc_result?
+    }
+
+    #[tokio::test]
+    async fn generate_releases_stream_guard_after_error_and_cancel() -> Result<()> {
+        with_runtime(async |mut client| {
+            let (send, mut input) = mpsc::channel(1);
+            let mut active = client
+                .generate(stream::poll_fn(move |cx| input.poll_recv(cx)))
+                .await?
+                .into_inner();
+            let empty = stream::empty::<GenerateRequest>;
+            let overlap = client.generate(empty()).await.unwrap_err();
+            assert_eq!(overlap.code(), Code::ResourceExhausted);
+
+            send.send(GenerateRequest {
+                request_id: "request".into(),
+                ..GenerateRequest::default()
+            })
+            .await?;
+            let invalid = active.message().await.unwrap_err();
+            assert_eq!(invalid.code(), Code::InvalidArgument);
+
+            let (_send, mut input) = mpsc::channel(1);
+            let mut request = Request::new(stream::poll_fn(move |cx| input.poll_recv(cx)));
+            let cancel = request.cancellation_handle();
+            let active = client.generate(request).await?.into_inner();
+            // Reset the RPC while its request body is still open.
+            cancel.cancel();
+            drop(active);
+            loop {
+                match client.generate(empty()).await {
+                    Ok(response) => {
+                        assert!(response.into_inner().message().await?.is_none());
+                        break;
+                    }
+                    Err(status) if status.code() == Code::ResourceExhausted => {
+                        tokio::task::yield_now().await;
+                    }
+                    Err(status) => return Err(status.into()),
+                }
+            }
+            let unstarted = client
+                .generate(stream::iter([GenerateRequest {
+                    request_id: "request".into(),
+                    token_ids: vec![1],
+                    temperature: 0.0,
+                }]))
+                .await?
+                .into_inner()
+                .message()
+                .await
+                .unwrap_err();
+            assert_eq!(unstarted.code(), Code::FailedPrecondition);
+            Ok(())
+        })
+        .await
     }
 
     #[tokio::test]
