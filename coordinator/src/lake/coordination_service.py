@@ -9,7 +9,7 @@ from lake import coordination_pb2, coordination_pb2_grpc
 from lake.types import DeviceID, Report
 
 NODE_TIMEOUT = 5.0
-LOAD_TIMEOUT = 60.0
+LOAD_TIMEOUT = 90.0
 """Seconds to wait for LoadPartition, which reads the node's part of the model from disk."""
 CALLER_METADATA_KEY = "lake-device-id"
 
