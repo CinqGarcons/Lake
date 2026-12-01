@@ -56,6 +56,11 @@ just run-coordinator  # builds & runs coordinator only
 This is equivalent to calling `just build`, then calling the coordinator entrypoint and the runtime
 binary.
 
+Before running standalone `lake leader --runtime` generation, save the tokenizer as
+`models/SmolLM2-1.7B-Instruct-tokenizer.json` at the repo root. [Download the pinned tokenizer][smollm2-tokenizer].
+
+[smollm2-tokenizer]: https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct/resolve/31b70e2e869a7173562077fd711b654946d38674/tokenizer.json
+
 ### Testing
 ```sh
 just test              # tests all
