@@ -1,23 +1,57 @@
 """
-The lake command. Run `lake node` on every node, `lake leader "prompt"` on the leader.
+The lake command. Run `lake node` on every follower, then `lake leader` on the leader.
 
-Examples:
-    lake node --listen 1.2.3.4:5555
-    lake leader "write code" --nodes 1.2.3.4:5555,1.2.3.4:5556
+Start each device's runtime (lake_engine) first. For a leader at 10.0.0.1 and a node at 10.0.0.2:
+
+    lake node   --listen 10.0.0.2:50051 --runtime 127.0.0.1:50061
+    lake leader --listen 10.0.0.1:50051 --runtime 127.0.0.1:50061 \
+                --nodes 10.0.0.2:50051 --model m.gguf "prompt"
+
+--listen is where this device's Core listens. It is also the device's ID in the Lake network,
+so it must be an address the other devices can reach. --runtime is this device's lake_engine.
+
+lake node joins the first leader that invites it, runs the partition it is given, and goes
+back to waiting if its leader stops calling. lake leader invites the nodes, loads the model
+across them and itself, prints the response to the prompt, then releases every partition.
 """
 
 import argparse
+import contextlib
 import sys
-from collections.abc import Sequence
-from contextlib import closing
-from pathlib import Path
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
 from urllib.parse import urlsplit
-from uuid import uuid4
 
-_SMOLLM2_EOS = "<|im_end|>"
-_TOKENIZER_PATH = (
-    Path(__file__).resolve().parents[3] / "models/SmolLM2-1.7B-Instruct-tokenizer.json"
-)
+import grpc
+
+from lake.coordination_service import CoreClient, CoreRpcError, GrpcCoreClient
+from lake.coordinator import Coordinator
+from lake.core import LEADER_TIMEOUT, Core
+from lake.core_server import start_core_server
+from lake.errors import NotLoaded, NoValidScheme, RequestFailed, Unconfirmed, UnknownDevice
+from lake.runtime_client import GrpcRuntime, RuntimeRpcError
+from lake.types import CoreStatus, DeviceID, DevState, MemberState, Request
+
+RUNTIME_WAIT = 5.0
+"""Seconds to wait at startup for this device's runtime to accept connections."""
+
+STATUS_INTERVAL = 1.0
+"""Seconds between lake node's checks of its leader and status."""
+
+HEARTBEAT_INTERVAL = 5.0
+"""
+Seconds between the leader's ReportHealth calls to each node once the model is loaded.
+
+Each call restarts the node's LEADER_TIMEOUT, so a node does not decide the leader has failed
+while the leader is busy generating. It must stay well under LEADER_TIMEOUT.
+"""
+
+SERVER_GRACE = 1.0
+"""Seconds a stopping Core server gives calls in progress to finish."""
+
+LEADER_ERRORS = (NoValidScheme, NotLoaded, RequestFailed, Unconfirmed, UnknownDevice)
+"""Coordinator errors that end lake leader with a message instead of a traceback."""
 
 
 def parse_address(value: str) -> str:
@@ -52,86 +86,248 @@ def parse_nodes(value: str) -> tuple[str, ...]:
     return nodes
 
 
-def _generate_prompt(prompt: str, address: str, max_tokens: int) -> int:
-    import grpc
-    from tokenizers import Tokenizer
-    from tokenizers.decoders import DecodeStream
+def build_parser() -> argparse.ArgumentParser:
+    """Return the parser for the lake command and its node and leader subcommands."""
+    parser = argparse.ArgumentParser(prog="lake")
+    sub = parser.add_subparsers(dest="command", required=True)
 
-    from lake.generate import generate_tokens
+    node = sub.add_parser("node", help="run Core and wait for a leader")
+    leader = sub.add_parser("leader", help="run Core and the Coordinator, and answer a prompt")
+    for subcommand in (node, leader):
+        subcommand.add_argument(
+            "--listen",
+            type=parse_address,
+            required=True,
+            metavar="HOST:PORT",
+            help="where this device's Core listens; also its device ID",
+        )
+        subcommand.add_argument(
+            "--runtime",
+            type=parse_address,
+            required=True,
+            metavar="HOST:PORT",
+            help="this device's running lake_engine",
+        )
 
-    # https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct/blob/main/tokenizer_config.json
-    chat_prompt = (
-        "<|im_start|>system\n"
-        f"You are a helpful AI assistant named SmolLM, trained by Hugging Face{_SMOLLM2_EOS}\n"
-        f"<|im_start|>user\n{prompt}{_SMOLLM2_EOS}\n"
-        "<|im_start|>assistant\n"
+    # post-poc: implement structuring arguments as a list to simplify string parsing
+    leader.add_argument("prompt")
+    leader.add_argument("--nodes", type=parse_nodes, default=(), metavar="HOST:PORT,...")
+    leader.add_argument("--model", required=True, metavar="FILE", help="GGUF model file")
+    leader.add_argument(
+        "--max-tokens", type=int, default=256, metavar="N", help="most tokens to generate"
     )
-    try:
-        tokenizer = Tokenizer.from_file(str(_TOKENIZER_PATH))
-        prompt_ids = tokenizer.encode(chat_prompt, add_special_tokens=False).ids
-    except Exception as error:  # noqa: BLE001 - Tokenizers raises plain Exception.
-        print(f"lake leader: could not tokenize with {_TOKENIZER_PATH}: {error}", file=sys.stderr)
-        return 1
-
-    eos_id = tokenizer.token_to_id(_SMOLLM2_EOS)
-    if eos_id is None:
-        print(f"lake leader: tokenizer is missing SmolLM2 EOS {_SMOLLM2_EOS}", file=sys.stderr)
-        return 1
-    if not prompt or not prompt_ids:
-        print("lake leader: prompt produced no tokens", file=sys.stderr)
-        return 1
-
-    decoder = DecodeStream(skip_special_tokens=True)
-    needs_newline = False
-    tokens = generate_tokens(
-        address, prompt_ids, uuid4().hex, max_tokens=max_tokens, eos_token_id=eos_id
-    )
-    try:
-        with closing(tokens):
-            for token in tokens:
-                chunk = decoder.step(tokenizer, token)
-                if chunk:
-                    print(chunk, end="", flush=True)
-                    needs_newline = not chunk.endswith("\n")
-    except grpc.RpcError as error:
-        if needs_newline:
-            print(flush=True)
-        print(f"lake leader: Generate failed: {error.details()}", file=sys.stderr)
-        return 1
-
-    if needs_newline:
-        print(flush=True)
-    return 0
+    return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Primary entrypoint."""
-    parser = argparse.ArgumentParser(prog="lake")
-    sub = parser.add_subparsers(dest="command", required=True)
-    node = sub.add_parser("node", help="run Core")
-    node.add_argument("--listen", type=parse_address, metavar="HOST:PORT")
-    leader = sub.add_parser("leader", help="run Core and the Coordinator")
-    # post-poc: implement structuring arugment as a list to simplify string parsing
-    leader.add_argument("prompt")
-    leader.add_argument("--nodes", type=parse_nodes, default=(), metavar="HOST:PORT,...")
-    leader.add_argument(
-        "--runtime", type=parse_address, metavar="HOST:PORT", help="connect to a running runtime"
-    )
-    leader.add_argument(
-        "--max-tokens",
-        type=int,
-        default=256,
-        metavar="N",
-        help="limit generated tokens (default 256)",
-    )
+    parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "node":
+        return run_node(args.listen, args.runtime)
+    if args.max_tokens < 1:
+        parser.error("--max-tokens must be positive")
+    return run_leader(
+        args.listen, args.runtime, args.nodes, args.model, args.prompt, args.max_tokens
+    )
 
-    if args.command == "leader" and args.runtime is not None:
-        if args.max_tokens < 1:
-            leader.error("--max-tokens must be positive")
-        if args.nodes:
-            leader.error("--runtime connects to an already running runtime and cannot use --nodes")
-        return _generate_prompt(args.prompt, args.runtime, args.max_tokens)
 
-    print(f"lake {args.command}: not implemented yet")
-    return 1
+def run_node(
+    listen: DeviceID,
+    runtime_address: str,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
+    """
+    Run lake node until Ctrl+C, and return the exit code.
+
+    Every STATUS_INTERVAL it checks that its leader is still calling (Core.check_leader) and
+    prints the node's status when it changes. A node whose leader is lost unloads its partition
+    and waits for the next leader.
+    """
+    try:
+        core, runtime, server = start_local_core(listen, runtime_address)
+    except TimeoutError as error:
+        print(f"lake node: {error}", file=sys.stderr)
+        return 1
+
+    print(f"lake node: listening on {listen}", file=sys.stderr)
+    last_status = None
+    try:
+        while True:
+            if core.check_leader():
+                print(
+                    f"lake node: no call from the leader for {LEADER_TIMEOUT:.0f} s, left its network",
+                    file=sys.stderr,
+                )
+            status = core.get_status()
+            if status != last_status:
+                print(f"lake node: {describe_status(status)}", file=sys.stderr)
+                last_status = status
+            sleep(STATUS_INTERVAL)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_local_core(runtime, server)
+    return 0
+
+
+def run_leader(
+    listen: DeviceID,
+    runtime_address: str,
+    nodes: Sequence[DeviceID],
+    model_file: str,
+    prompt: str,
+    max_tokens: int,
+) -> int:
+    """
+    Answer one prompt across the leader and nodes, and return the exit code.
+
+    Invites the nodes, loads model_file across them and the leader, prints the response as it
+    streams, then releases every partition, whether or not that succeeded.
+    """
+    try:
+        core, runtime, server = start_local_core(listen, runtime_address)
+    except TimeoutError as error:
+        print(f"lake leader: {error}", file=sys.stderr)
+        return 1
+
+    clients = {device: GrpcCoreClient(device, caller=listen) for device in (listen, *nodes)}
+    node_clients = {device: clients[device] for device in nodes}
+    coordinator = Coordinator(clients)
+    coordinator.init(listen)
+    # The Coordinator only invites other devices, but it loads a partition on the leader's own
+    # Core too, which only accepts that from its leader. So the leader's Core joins its own
+    # network here.
+    core.receive_invite(listen)
+    # post-poc: Coordinator.monitor_network takes over from this temporary heartbeat.
+    heartbeat = Heartbeat(node_clients)
+
+    exit_code = 1
+    try:
+        coordinator.invite_devices(set(nodes))
+        unreachable = [
+            device for device in nodes if coordinator.device_dict[device] == DevState.FAILED
+        ]
+        if unreachable:
+            print(f"lake leader: could not invite {', '.join(unreachable)}", file=sys.stderr)
+            return exit_code
+
+        coordinator.load_model(model_file)
+        heartbeat.start()
+        for segment in coordinator.current_scheme:
+            print(
+                f"lake leader: {segment.node} runs units {segment.first}-{segment.last}",
+                file=sys.stderr,
+            )
+
+        request = Request(messages=(prompt,), max_tokens=max_tokens, temperature=0.0)
+        for text in coordinator.serve_request(request):
+            print(text, end="", flush=True)
+        print()
+        exit_code = 0
+    except NotImplementedError:
+        print("lake leader: Coordinator.serve_request is not implemented yet", file=sys.stderr)
+    except LEADER_ERRORS as error:
+        print(f"lake leader: {type(error).__name__}: {error}", file=sys.stderr)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        heartbeat.stop()
+        release_partitions(clients)
+        for client in clients.values():
+            client.close()
+        stop_local_core(runtime, server)
+    return exit_code
+
+
+def start_local_core(
+    listen: DeviceID, runtime_address: str
+) -> tuple[Core, GrpcRuntime, grpc.Server]:
+    """
+    Start this device's Core, driving the runtime at runtime_address, and serve it on listen.
+
+    Raises TimeoutError if no runtime is listening on runtime_address.
+    """
+    runtime = GrpcRuntime(runtime_address)
+    try:
+        runtime.wait_until_reachable(RUNTIME_WAIT)
+    except TimeoutError:
+        runtime.close()
+        raise
+    # The proof of concept has no owner to ask, so a node joins the first leader that invites it.
+    core = Core(runtime, auto_accept_invites=True)
+    core.init(listen)
+    server, _ = start_core_server(core, listen)
+    return core, runtime, server
+
+
+def stop_local_core(runtime: GrpcRuntime, server: grpc.Server) -> None:
+    """
+    Stop serving Core, then stop and unload the runtime.
+
+    The runtime keeps running after lake exits, and refuses a new Load while a partition is still
+    running, so it is cleared here for the next run. Errors are ignored: it may hold nothing.
+    """
+    server.stop(SERVER_GRACE).wait()
+    with contextlib.suppress(RuntimeRpcError):
+        runtime.stop()
+    with contextlib.suppress(RuntimeRpcError):
+        runtime.unload()
+    runtime.close()
+
+
+def release_partitions(clients: Mapping[DeviceID, CoreClient]) -> None:
+    """Ask every Core to release its partition, ignoring Cores that fail or hold nothing."""
+    for client in clients.values():
+        with contextlib.suppress(CoreRpcError):
+            client.release_partition()
+
+
+def describe_status(status: CoreStatus) -> str:
+    """Describe a node's status in a few words, for lake node's log."""
+    match status.member_state:
+        case MemberState.IDLE:
+            return "waiting for a leader"
+        case MemberState.INVITED:
+            return f"invited by {status.leader}"
+        case MemberState.MEMBER:
+            return f"in the network of {status.leader}"
+        case MemberState.LOADED:
+            return f"running units {status.first_unit}-{status.last_unit} for {status.leader}"
+
+
+class Heartbeat:
+    """
+    Calls ReportHealth on every node each HEARTBEAT_INTERVAL, in a background thread.
+
+    Temporary, for the proof of concept only. It stands in for Coordinator.monitor_network,
+    which is not implemented yet. It keeps each node's leader timeout from expiring during
+    generation, and prints any node that stops answering.
+    """
+
+    # post-poc: replace with Coordinator.monitor_network, which also records each node's Report
+    # and rebuilds the network when a node fails, then delete this class.
+
+    def __init__(self, node_clients: Mapping[DeviceID, CoreClient]) -> None:
+        self.node_clients = node_clients
+        self.stopped = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="lake-heartbeat", daemon=True)
+
+    def start(self) -> None:
+        """Start calling the nodes."""
+        self.thread.start()
+
+    def stop(self) -> None:
+        """Stop calling the nodes, and wait for a call in progress to finish."""
+        self.stopped.set()
+        if self.thread.is_alive():
+            self.thread.join()
+
+    def _run(self) -> None:
+        """Call every node, then wait HEARTBEAT_INTERVAL, until stop is called."""
+        while not self.stopped.wait(HEARTBEAT_INTERVAL):
+            for device, client in self.node_clients.items():
+                try:
+                    client.report_health()
+                except CoreRpcError as error:
+                    print(f"lake leader: {device} did not answer: {error}", file=sys.stderr)
