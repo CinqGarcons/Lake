@@ -1,12 +1,13 @@
 //! The engine crate contains the logic for Lake's inference engine.
 
 use std::future::Future;
+use std::mem::size_of;
 use std::net::SocketAddr;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
-use ggml_rs::{InvalidPartitionRange, KvCache, Model};
+use ggml_rs::{InvalidPartitionRange, KvCache, Model, Tensor};
 use tensor_io::basic::TensorIO;
 use tensor_io::{Connect, Disconnect, Sender, Serve, Step, basic};
 use tokio::net::TcpListener;
@@ -32,6 +33,7 @@ enum Command {
     Stop(Reply<Empty>),
     Unload(Reply<Empty>),
     Metrics(Reply<MetricsResponse>),
+    SubmitStep(String, Vec<i32>, Reply<i32>),
     Shutdown,
 }
 
@@ -48,6 +50,16 @@ struct RuntimeService {
 }
 
 impl RuntimeService {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the Generate handler will submit steps here")
+    )]
+    async fn submit_step(&self, request_id: String, token_ids: Vec<i32>) -> Result<i32, Status> {
+        self.call(|reply| Command::SubmitStep(request_id, token_ids, reply))
+            .await
+            .map(Response::into_inner)
+    }
+
     async fn call<T>(
         &self,
         command: impl FnOnce(Reply<T>) -> Command,
@@ -101,25 +113,30 @@ impl Runtime for RuntimeService {
 struct WorkerState {
     model: Option<Model>,
     kv_cache: Option<KvCache>,
+    cache_request: Option<String>,
+    leader_request: Option<LeaderRequest>,
+    request_generation: u64,
     neighbours: Option<(SocketAddr, SocketAddr)>,
     started: bool,
     tio: Tio,
 }
 
-impl WorkerState {
-    fn new(tio_addr: SocketAddr) -> Result<Self> {
-        let tio = match TensorIO::new().serve(tio_addr) {
-            Ok((t, _)) => t,
-            Err((_, e)) => return Err(e),
-        };
+struct LeaderRequest {
+    id: String,
+    wire_id: String,
+    pending: Option<Reply<i32>>,
+}
 
-        Ok(Self {
-            model: None,
-            kv_cache: None,
-            neighbours: None,
-            started: false,
+impl WorkerState {
+    fn new(tio_addr: SocketAddr) -> Result<(Self, SocketAddr)> {
+        let (tio, bound_addr) = TensorIO::new()
+            .serve(tio_addr)
+            .map_err(|(_, error)| error)?;
+        let state = Self {
             tio: Tio::Disconnected(tio),
-        })
+            ..Self::default()
+        };
+        Ok((state, bound_addr))
     }
 
     fn require_idle(&self) -> Result<(), Status> {
@@ -153,13 +170,13 @@ impl WorkerState {
             }
         })?;
 
-        // TODO: A new kv_cache should be created, or existing one cleared for each unique request.
         let kv_cache = model
             .new_cache(20000)
             .map_err(|e| Status::internal(format!("could not create kv_cache: {e}")))?;
 
         self.model = Some(model);
         self.kv_cache = Some(kv_cache);
+        self.cache_request = None;
         Ok(Empty {})
     }
 
@@ -213,6 +230,14 @@ impl WorkerState {
 
     fn stop(&mut self) -> Empty {
         self.started = false;
+        if let Some(reply) = self
+            .leader_request
+            .take()
+            .and_then(|request| request.pending)
+        {
+            let _ = reply.send(Err(Status::failed_precondition("runtime stopped")));
+        }
+        self.cache_request = None;
         Empty {}
     }
 
@@ -225,6 +250,171 @@ impl WorkerState {
         self.neighbours = None;
         self.kv_cache = None;
         Ok(Empty {})
+    }
+
+    fn submit_step(&mut self, id: String, tokens: Vec<i32>, reply: Reply<i32>) {
+        if reply.is_closed() {
+            return;
+        }
+        match self.begin_step(&id, &tokens) {
+            Ok(wire_id) => {
+                self.leader_request = Some(LeaderRequest {
+                    id,
+                    wire_id,
+                    pending: Some(reply),
+                });
+            }
+            Err(error) => {
+                let _ = reply.send(Err(error));
+            }
+        }
+    }
+
+    fn begin_step(&mut self, id: &str, tokens: &[i32]) -> Result<String, Status> {
+        let model = self
+            .model
+            .as_ref()
+            .filter(|model| self.started && model.is_first())
+            .ok_or_else(|| {
+                Status::failed_precondition("steps require a started first partition")
+            })?;
+        if model.is_last() {
+            return Err(Status::failed_precondition(
+                "steps require a separate last partition",
+            ));
+        }
+        if id.is_empty()
+            || tokens.is_empty()
+            || tokens
+                .iter()
+                .any(|&token| token < 0 || token as u32 >= model.hparams().n_vocab)
+        {
+            return Err(Status::invalid_argument(
+                "a request ID and valid token IDs are required",
+            ));
+        }
+
+        if let Some(pending) = self
+            .leader_request
+            .as_ref()
+            .and_then(|request| request.pending.as_ref())
+        {
+            if !pending.is_closed() {
+                return Err(Status::failed_precondition("a step is already in flight"));
+            }
+            // Retire the wire ID so a cancelled reply cannot resolve a later submission.
+            self.leader_request = None;
+        }
+        let wire_id = match &self.leader_request {
+            Some(request) if request.id == id => request.wire_id.clone(),
+            _ => {
+                self.request_generation += 1;
+                format!("{}:{id}", self.request_generation)
+            }
+        };
+        let cache = self
+            .kv_cache
+            .as_ref()
+            .ok_or_else(|| Status::internal("no KV cache"))?;
+        let used = if self.cache_request.as_ref() == Some(&wire_id) {
+            cache.n_past()
+        } else {
+            0
+        };
+        if tokens.len() > (cache.n_ctx() - used) as usize {
+            return Err(Status::invalid_argument(
+                "token IDs exceed the remaining context",
+            ));
+        }
+        let result = self.forward_step(Step {
+            activations: Tensor::from_i32(tokens),
+            request_id: wire_id.clone(),
+            temperature: 0.0,
+        });
+        if result.is_err() {
+            self.leader_request = None;
+            self.cache_request = None;
+        }
+        result?;
+        Ok(wire_id)
+    }
+
+    fn receive_step(&mut self, next_step: Step) -> Result<(), Status> {
+        if let Some(model) = self.model.as_ref().filter(|model| model.is_first()) {
+            let Some(request) = &mut self.leader_request else {
+                return Ok(());
+            };
+            if next_step.request_id != request.wire_id {
+                return Ok(());
+            }
+            let Some(reply) = request.pending.take() else {
+                return Ok(());
+            };
+            let tensor = next_step.activations;
+            let token = if tensor.ne == [1, 1, 1, 1] && tensor.data.len() == size_of::<i32>() {
+                tensor.to_i32().and_then(|ids| ids.first().copied())
+            } else {
+                None
+            };
+            let result = token
+                .filter(|&id| id >= 0 && (id as u32) < model.hparams().n_vocab)
+                .ok_or_else(|| Status::internal("expected one returned i32 token ID"));
+            let valid = result.is_ok();
+            if reply.send(result).is_err() || !valid {
+                self.leader_request = None;
+                self.cache_request = None;
+            }
+            return Ok(());
+        }
+        self.forward_step(next_step)
+    }
+
+    fn forward_step(&mut self, next_step: Step) -> Result<(), Status> {
+        let model = if let Some(model) = &self.model {
+            model
+        } else {
+            return Err(Status::internal("model is None"));
+        };
+        let kv_cache = if let Some(kv_cache) = &mut self.kv_cache {
+            kv_cache
+        } else {
+            return Err(Status::internal("kv_cache is None"));
+        };
+
+        if self.cache_request.as_ref() != Some(&next_step.request_id) {
+            kv_cache.clear();
+            self.cache_request = Some(next_step.request_id.clone());
+        }
+        let out_step = match model.forward(kv_cache, &next_step.activations) {
+            Ok(o) => o,
+            Err(e) => {
+                self.cache_request = None;
+                return Err(Status::internal(format!("Forward pass failure: {e}")));
+            }
+        };
+
+        let out_step = if model.is_last() {
+            let token = out_step
+                .argmax()
+                .ok_or_else(|| Status::internal("no logits for greedy token"))?;
+            Tensor::from_i32(&[token])
+        } else {
+            out_step
+        };
+        let Tio::Connected(tensorio) = &self.tio else {
+            return Err(Status::unavailable("Tensor I/O is disconnected"));
+        };
+
+        if let Err(e) = tensorio.send(Step {
+            activations: out_step,
+            request_id: next_step.request_id,
+            temperature: next_step.temperature,
+        }) {
+            return Err(Status::unavailable(format!(
+                "Failed to send step to next node: {e}"
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -280,14 +470,14 @@ async fn serve_listener(
 }
 
 fn start_worker(
-    ready: oneshot::Sender<Result<()>>,
+    ready: oneshot::Sender<Result<SocketAddr>>,
     tio_addr: SocketAddr,
 ) -> Result<(mpsc::Sender<Command>, JoinHandle<()>)> {
     let (commands, mut pending) = mpsc::channel(1);
     let worker = thread::Builder::new()
         .name("lake-engine-worker".into())
         .spawn(move || {
-            let mut state = match WorkerState::new(tio_addr) {
+            let (mut state, bound_addr) = match WorkerState::new(tio_addr) {
                 Ok(s) => s,
                 Err(e) => {
                     let _ = ready.send(Err(e));
@@ -295,7 +485,7 @@ fn start_worker(
                 }
             };
 
-            let _ = ready.send(Ok(()));
+            let _ = ready.send(Ok(bound_addr));
 
             // TODO: POC jank. Get rid of this round-robin spinlock.
             let mut did_something = false;
@@ -331,6 +521,9 @@ fn start_worker(
                                     token_rate: 0.0,
                                 }));
                             }
+                            Command::SubmitStep(id, tokens, reply) => {
+                                state.submit_step(id, tokens, reply)
+                            }
                             Command::Shutdown => break,
                         }
                     }
@@ -354,39 +547,14 @@ fn start_worker(
                         }
                         Tio::Connected(t) => t,
                     };
-                    let model = if let Some(model) = &state.model {
-                        model
-                    } else {
-                        eprintln!("Skipping inference loop: model is None");
-                        continue;
-                    };
-                    let kv_cache = if let Some(kv_cache) = &mut state.kv_cache {
-                        kv_cache
-                    } else {
-                        eprintln!("Skipping inference loop: kv_cache is None");
-                        continue;
-                    };
 
                     let next_step = if let Some(s) = tensorio.try_recv() {
                         s
                     } else {
                         continue;
                     };
-                    let out_step = match model.forward(kv_cache, &next_step.activations) {
-                        Ok(o) => o,
-                        Err(e) => {
-                            eprintln!("Forward pass failure: {e}");
-                            continue;
-                        }
-                    };
-
-                    if let Err(e) = tensorio.send(Step {
-                        activations: out_step,
-                        request_id: next_step.request_id,
-                        temperature: next_step.temperature,
-                    }) {
-                        eprintln!("Failed to send step to next node: {e}");
-                        continue;
+                    if let Err(e) = state.receive_step(next_step) {
+                        eprintln!("Peer step failed: {e}");
                     }
 
                     did_something = true;
@@ -432,6 +600,97 @@ mod tests {
 
     use super::proto::runtime_client::RuntimeClient;
     use super::*;
+
+    #[test]
+    fn rejects_step_before_start() -> Result<()> {
+        let (reply, mut response) = oneshot::channel();
+        WorkerState::default().submit_step("request".into(), vec![1], reply);
+        assert_eq!(
+            response.try_recv()?.unwrap_err().code(),
+            Code::FailedPrecondition
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the pinned SmolLM2-135M-Instruct-Q8_0.gguf model"]
+    async fn greedy_tokens_round_trip_between_two_workers() -> Result<()> {
+        // SmolLM2's llama.cpp fixture in ggml_rs/tests/model.rs.
+        let prompt = vec![
+            1, 4093, 198, 1780, 314, 260, 3575, 282, 4649, 47, 2, 198, 1, 520, 9531, 198,
+        ];
+        let file = env::var("LAKE_MODEL_135M").unwrap_or_else(|_| {
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../models/SmolLM2-135M-Instruct-Q8_0.gguf"
+            )
+            .into()
+        });
+        ensure!(Path::new(&file).is_file(), "missing model at {file}");
+
+        let (a_ready, a_addr) = oneshot::channel();
+        let (a, a_worker) = start_worker(a_ready, ([127, 0, 0, 1], 0).into())?;
+        let (b_ready, b_addr) = oneshot::channel();
+        let (b, b_worker) = start_worker(b_ready, ([127, 0, 0, 1], 0).into())?;
+        let (a_service, b_service) = (
+            RuntimeService {
+                commands: a.clone(),
+            },
+            RuntimeService {
+                commands: b.clone(),
+            },
+        );
+
+        let result = timeout(Duration::from_secs(120), async {
+            let (a_addr, b_addr) = (a_addr.await??, b_addr.await??);
+            for (node, peer, first_unit, last_unit) in
+                [(&a_service, b_addr, 1, 16), (&b_service, a_addr, 17, 32)]
+            {
+                node.call(|reply| {
+                    Command::Load(
+                        LoadRequest {
+                            file: file.clone(),
+                            first_unit,
+                            last_unit,
+                        },
+                        reply,
+                    )
+                })
+                .await?;
+                node.call(|reply| {
+                    Command::SetNeighbours(
+                        SetNeighboursRequest {
+                            previous_addr: peer.to_string(),
+                            next_addr: peer.to_string(),
+                        },
+                        reply,
+                    )
+                })
+                .await?;
+                node.call(Command::Start).await?;
+            }
+
+            let first = a_service
+                .submit_step("request".into(), prompt.clone())
+                .await?;
+            let second = a_service.submit_step("request".into(), vec![first]).await?;
+            assert_eq!([first, second], [504, 3575]);
+            assert_eq!(
+                a_service.submit_step("new-request".into(), prompt).await?,
+                first
+            );
+            Ok::<(), anyhow::Error>(())
+        })
+        .await;
+
+        let (a_stopped, b_stopped) = timeout(Duration::from_secs(5), async {
+            tokio::join!(stop_worker(a, a_worker), stop_worker(b, b_worker))
+        })
+        .await?;
+        a_stopped?;
+        b_stopped?;
+        result.context("timed out waiting for the two-worker inference sequence")?
+    }
 
     #[tokio::test]
     async fn worker_stops_when_all_command_senders_drop() -> Result<()> {
@@ -670,7 +929,7 @@ mod tests {
         });
         ensure!(Path::new(&file).is_file(), "missing model at {file}");
 
-        let mut state = WorkerState::new(SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let (mut state, _) = WorkerState::new(SocketAddr::from(([127, 0, 0, 1], 0)))?;
         state.load(LoadRequest {
             file,
             first_unit: 2,
