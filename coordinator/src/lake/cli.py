@@ -3,12 +3,22 @@ The lake command. Run `lake node` on every follower, then `lake leader` on the l
 
 Start each device's runtime (lake_engine) first. For a leader at 10.0.0.1 and a node at 10.0.0.2:
 
+    # on the node
+    lake_engine --runtime 127.0.0.1:50061 --tensor-io 10.0.0.2:50071
     lake node   --listen 10.0.0.2:50051 --runtime 127.0.0.1:50061
+
+    # on the leader
+    lake_engine --runtime 127.0.0.1:50061 --tensor-io 10.0.0.1:50071
     lake leader --listen 10.0.0.1:50051 --runtime 127.0.0.1:50061 \
-                --nodes 10.0.0.2:50051 --model m.gguf "prompt"
+                --nodes 10.0.0.2:50051 --model /abs/path/m.gguf "prompt"
 
 --listen is where this device's Core listens. It is also the device's ID in the Lake network,
 so it must be an address the other devices can reach. --runtime is this device's lake_engine.
+
+lake_engine's --tensor-io is where it receives tensors from the previous node. It must be on
+the same IP as --listen, at the --listen port + 20, because that is where Core tells the other
+nodes to send (TENSOR_IO_PORT_OFFSET in core.py). The model path is opened by each device's
+lake_engine, so use the same absolute path on every device.
 
 lake node joins the first leader that invites it, runs the partition it is given, and goes
 back to waiting if its leader stops calling. lake leader invites the nodes, loads the model
