@@ -31,8 +31,8 @@ service Runtime {
   // Free the loaded partition. MIS unload. Fails if the runtime is running.
   rpc Unload(Empty) returns (Empty);
 
-  // Free a finished request's KV cache on this node. MIS endRequest.
-  // Unused in the PoC: lake leader runs one prompt and exits, so caches are freed with the process.
+  // Free a finished request's KV cache on this node. MIS endRequest. The Coordinator calls this
+  // after each Generate stream completes or is cancelled.
   rpc EndRequest(EndRequestRequest) returns (Empty);
 
   // Free memory and throughput, for Core's report_health. MIS report.

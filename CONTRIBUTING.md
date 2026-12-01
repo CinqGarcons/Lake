@@ -56,8 +56,18 @@ just run-coordinator  # builds & runs coordinator only
 This is equivalent to calling `just build`, then calling the coordinator entrypoint and the runtime
 binary.
 
-Before running standalone `lake leader --runtime` generation, save the tokenizer as
+Before running `lake leader`, start `lake_engine` on each device and save the tokenizer as
 `models/SmolLM2-1.7B-Instruct-tokenizer.json` at the repo root. [Download the pinned tokenizer][smollm2-tokenizer].
+Start a follower, then the leader with its first prompt:
+
+```sh
+lake node --listen NODE_HOST:50051 --runtime 127.0.0.1:50061
+lake leader --listen LEADER_HOST:50051 --runtime 127.0.0.1:50061 \
+  --nodes NODE_HOST:50051 --model models/SmolLM2-1.7B-Instruct-Q8_0.gguf "Hello"
+```
+
+The leader prints each response as it streams, then prompts for another turn. Enter `/quit` or
+send EOF (Ctrl-D) to end the session and release the model partitions.
 
 [smollm2-tokenizer]: https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct/resolve/31b70e2e869a7173562077fd711b654946d38674/tokenizer.json
 

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Literal
 
 type DeviceID = str
 
@@ -67,9 +68,17 @@ type Scheme = tuple[Segment, ...]
 
 
 @dataclass(frozen=True)
+class ChatMessage:
+    """A user or assistant turn in a chat request."""
+
+    role: Literal["user", "assistant"]
+    content: str
+
+
+@dataclass(frozen=True)
 class Request:
     """A chat request: the conversation so far, the most tokens to generate, and the temperature."""
 
-    messages: tuple[str, ...]
+    messages: tuple[ChatMessage, ...]
     max_tokens: int
     temperature: float

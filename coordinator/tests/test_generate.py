@@ -21,8 +21,14 @@ class _FakeRuntime(runtime_pb2_grpc.RuntimeServicer):
         self.tokens = (21, EOS)
         self.abort = False
         self.requests = []
+        self.ended_requests = []
         self.half_closed = False
         self.finished = Event()
+
+    def EndRequest(self, request, context):
+        """Record that the Coordinator ended a request."""
+        self.ended_requests.append(request.request_id)
+        return runtime_pb2.Empty()
 
     def Generate(self, request_iterator, context):
         """Capture the prompt and feedback before sending each response."""
@@ -55,25 +61,34 @@ def runtime():
 
 
 @pytest.mark.parametrize(
-    ("runtime_tokens", "max_tokens", "expected"),
-    [((21, EOS), 5, [21]), ((21, 22), 2, [21, 22])],
+    ("runtime_tokens", "max_tokens", "temperature", "expected"),
+    [((21, EOS), 5, 0.0, [21]), ((21, 22), 2, 0.7, [21, 22])],
     ids=["eos", "cap"],
 )
-def test_generate_half_closes_after_eos_or_cap(runtime, runtime_tokens, max_tokens, expected):
+def test_generate_half_closes_after_eos_or_cap(
+    runtime, runtime_tokens, max_tokens, temperature, expected
+):
     """Only the prompt and feedback needed to reach EOS or the cap reach the server."""
     service, address = runtime
     service.tokens = runtime_tokens
     tokens = generate_tokens(
-        address, [10, 11], "r1", max_tokens=max_tokens, eos_token_id=EOS, timeout=TIMEOUT
+        address,
+        [10, 11],
+        "r1",
+        max_tokens=max_tokens,
+        eos_token_id=EOS,
+        temperature=temperature,
+        timeout=TIMEOUT,
     )
     assert list(tokens) == expected
 
     assert service.finished.wait(TIMEOUT)
     assert service.half_closed
     assert service.requests == [
-        runtime_pb2.GenerateRequest(request_id="r1", token_ids=[10, 11], temperature=0),
-        runtime_pb2.GenerateRequest(request_id="r1", token_ids=[21], temperature=0),
+        runtime_pb2.GenerateRequest(request_id="r1", token_ids=[10, 11], temperature=temperature),
+        runtime_pb2.GenerateRequest(request_id="r1", token_ids=[21], temperature=temperature),
     ]
+    assert service.ended_requests == ["r1"]
 
 
 def test_generate_closes_when_consumer_stops(runtime):
@@ -89,6 +104,7 @@ def test_generate_closes_when_consumer_stops(runtime):
     assert service.requests == [
         runtime_pb2.GenerateRequest(request_id="r1", token_ids=[10, 11], temperature=0),
     ]
+    assert service.ended_requests == ["r1"]
 
 
 def test_generate_propagates_transport_failure(runtime):
@@ -103,3 +119,4 @@ def test_generate_propagates_transport_failure(runtime):
 
     assert exc.value.code() == grpc.StatusCode.UNAVAILABLE
     assert service.finished.wait(TIMEOUT)
+    assert service.ended_requests == ["r1"]

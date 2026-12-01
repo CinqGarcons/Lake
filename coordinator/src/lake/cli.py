@@ -30,10 +30,12 @@ import contextlib
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import grpc
+from tokenizers import Tokenizer
 
 from lake.coordination_service import CoreClient, CoreRpcError, GrpcCoreClient
 from lake.coordinator import Coordinator
@@ -41,7 +43,14 @@ from lake.core import LEADER_TIMEOUT, Core
 from lake.core_server import start_core_server
 from lake.errors import NotLoaded, NoValidScheme, RequestFailed, Unconfirmed, UnknownDevice
 from lake.runtime_client import GrpcRuntime, RuntimeRpcError
-from lake.types import CoreStatus, DeviceID, DevState, MemberState, Request
+from lake.types import (
+    ChatMessage,
+    CoreStatus,
+    DeviceID,
+    DevState,
+    MemberState,
+    Request,
+)
 
 RUNTIME_WAIT = 5.0
 """Seconds to wait at startup for this device's runtime to accept connections."""
@@ -62,6 +71,14 @@ SERVER_GRACE = 1.0
 
 LEADER_ERRORS = (NoValidScheme, NotLoaded, RequestFailed, Unconfirmed, UnknownDevice)
 """Coordinator errors that end lake leader with a message instead of a traceback."""
+
+LEADER_ERRORS = (NoValidScheme, NotLoaded, RequestFailed, Unconfirmed, UnknownDevice)
+"""Coordinator errors that end lake leader with a message instead of a traceback."""
+
+_SMOLLM2_EOS = "<|im_end|>"
+_TOKENIZER_PATH = (
+    Path(__file__).resolve().parents[3] / "models/SmolLM2-1.7B-Instruct-tokenizer.json"
+)
 
 
 def parse_address(value: str) -> str:
@@ -102,7 +119,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     node = sub.add_parser("node", help="run Core and wait for a leader")
-    leader = sub.add_parser("leader", help="run Core and the Coordinator, and answer a prompt")
+    leader = sub.add_parser("leader", help="run Core and the Coordinator, and answer prompts")
     for subcommand in (node, leader):
         subcommand.add_argument(
             "--listen",
@@ -120,7 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
         )
 
     # post-poc: implement structuring arguments as a list to simplify string parsing
-    leader.add_argument("prompt")
+    leader.add_argument("prompt", help="first prompt to send to the model")
     leader.add_argument("--nodes", type=parse_nodes, default=(), metavar="HOST:PORT,...")
     leader.add_argument("--model", required=True, metavar="FILE", help="GGUF model file")
     leader.add_argument(
@@ -190,11 +207,23 @@ def run_leader(
     max_tokens: int,
 ) -> int:
     """
-    Answer one prompt across the leader and nodes, and return the exit code.
+    Run the leader, answer prompts until /quit or EOF, and release all partitions.
 
     Invites the nodes, loads model_file across them and the leader, prints the response as it
     streams, then releases every partition, whether or not that succeeded.
     """
+    try:
+        tokenizer = Tokenizer.from_file(str(_TOKENIZER_PATH))
+    except Exception as error:  # noqa: BLE001 - Tokenizers raises plain Exception.
+        print(f"lake leader: could not tokenize with {_TOKENIZER_PATH}: {error}", file=sys.stderr)
+        return 1
+    if tokenizer.token_to_id(_SMOLLM2_EOS) is None:
+        print(
+            f"lake leader: tokenizer is missing SmolLM2 EOS {_SMOLLM2_EOS}",
+            file=sys.stderr,
+        )
+        return 1
+
     try:
         core, runtime, server = start_local_core(listen, runtime_address)
     except TimeoutError as error:
@@ -203,13 +232,16 @@ def run_leader(
 
     clients = {device: GrpcCoreClient(device, caller=listen) for device in (listen, *nodes)}
     node_clients = {device: clients[device] for device in nodes}
-    coordinator = Coordinator(clients)
+    coordinator = Coordinator(
+        clients,
+        runtime_address=runtime_address,
+        tokenizer=tokenizer,
+    )
     coordinator.init(listen)
     # The Coordinator only invites other devices, but it loads a partition on the leader's own
     # Core too, which only accepts that from its leader. So the leader's Core joins its own
     # network here.
     core.receive_invite(listen)
-    # post-poc: Coordinator.monitor_network takes over from this temporary heartbeat.
     heartbeat = Heartbeat(node_clients)
 
     exit_code = 1
@@ -230,13 +262,11 @@ def run_leader(
                 file=sys.stderr,
             )
 
-        request = Request(messages=(prompt,), max_tokens=max_tokens, temperature=0.0)
-        for text in coordinator.serve_request(request):
-            print(text, end="", flush=True)
-        print()
+        run_prompt_loop(coordinator.serve_request, prompt, max_tokens)
         exit_code = 0
     except NotImplementedError:
         print("lake leader: Coordinator.serve_request is not implemented yet", file=sys.stderr)
+        exit_code = 1
     except LEADER_ERRORS as error:
         print(f"lake leader: {type(error).__name__}: {error}", file=sys.stderr)
     except KeyboardInterrupt:
@@ -248,6 +278,33 @@ def run_leader(
             client.close()
         stop_local_core(runtime, server)
     return exit_code
+
+
+def run_prompt_loop(
+    serve_request: Callable[[Request], Generator[str]],
+    first_prompt: str,
+    max_tokens: int,
+) -> None:
+    """Serve the initial prompt and subsequent user prompts with accumulated chat history."""
+    messages = [ChatMessage("user", first_prompt)]
+    while True:
+        request = Request(messages=tuple(messages), max_tokens=max_tokens, temperature=0.0)
+        response: list[str] = []
+        stream = serve_request(request)
+        with contextlib.closing(stream):
+            for text in stream:
+                print(text, end="", flush=True)
+                response.append(text)
+        print()
+        messages.append(ChatMessage("assistant", "".join(response)))
+
+        try:
+            prompt = input("You: ")
+        except EOFError:
+            return
+        if prompt == "/quit":
+            return
+        messages.append(ChatMessage("user", prompt))
 
 
 def start_local_core(

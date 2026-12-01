@@ -1,16 +1,33 @@
 """The Coordinator module."""
 
 import logging
-from collections.abc import Callable, Iterator, Mapping
+import threading
+from collections.abc import Callable, Generator, Mapping
+from contextlib import closing
+from uuid import uuid4
 
+import grpc
 from gguf import GGUFReader
+from tokenizers import Tokenizer
+from tokenizers.decoders import DecodeStream
 
 from lake.coordination_service import CoreClient, CoreRpcError
-from lake.errors import NotInitialised, NoValidScheme, Unconfirmed, UnknownDevice
+from lake.errors import (
+    NotInitialised,
+    NotLoaded,
+    NoValidScheme,
+    RequestFailed,
+    Unconfirmed,
+    UnknownDevice,
+)
+from lake.generate import generate_tokens
 from lake.scheme import DEMO_SCHEME, check_scheme
-from lake.types import DeviceID, DevState, NetState, Report, Request, Scheme, Segment
+from lake.types import ChatMessage, DeviceID, DevState, NetState, Report, Request, Scheme, Segment
 
 logger = logging.getLogger(__name__)
+
+_SMOLLM2_EOS = "<|im_end|>"
+_SMOLLM2_SYSTEM_PROMPT = "You are a helpful AI assistant named SmolLM, trained by Hugging Face"
 
 
 def gguf_layer_count(file: str) -> int:
@@ -45,6 +62,18 @@ def handoff_poc_partitions(
     load_partition(last.node, file, last.first, last.last, first.node, first.node)
 
 
+def _format_chat_prompt(messages: tuple[ChatMessage, ...]) -> str:
+    """Render chat messages with the demo model's template."""
+    return (
+        "<|im_start|>system\n"
+        f"{_SMOLLM2_SYSTEM_PROMPT}{_SMOLLM2_EOS}\n"
+        + "".join(
+            f"<|im_start|>{message.role}\n{message.content}{_SMOLLM2_EOS}\n" for message in messages
+        )
+        + "<|im_start|>assistant\n"
+    )
+
+
 class Coordinator:
     """The leader's view of its Lake network, and the entry point for inference requests."""
 
@@ -52,6 +81,9 @@ class Coordinator:
         self,
         core_clients: Mapping[DeviceID, CoreClient] | None = None,
         layer_count_reader: Callable[[str], int] = gguf_layer_count,
+        *,
+        runtime_address: str | None = None,
+        tokenizer: Tokenizer | None = None,
     ) -> None:
 
         self.initialised = False
@@ -66,6 +98,9 @@ class Coordinator:
         self.active = 0
         self.core_clients = dict(core_clients or {})
         self.layer_count_reader = layer_count_reader
+        self.runtime_address = runtime_address
+        self.tokenizer = tokenizer
+        self.request_lock = threading.Lock()
 
     def init(self, device: DeviceID) -> None:
         """Start as the leader device, with no model loaded."""
@@ -197,13 +232,58 @@ class Coordinator:
         if not self.initialised:
             raise NotInitialised
 
+    def serve_request(self, x: Request) -> Generator[str]:
+        """Generate a response to x, yielding decoded text as it becomes available."""
+        self._require_initialised()
+        with self.request_lock:
+            if self.network_state != NetState.IDLE:
+                raise NotLoaded
+            runtime_address = self.runtime_address
+            tokenizer = self.tokenizer
+            if runtime_address is None or tokenizer is None:
+                raise RuntimeError("serve_request requires a runtime address and tokenizer")
+            self.network_state = NetState.GENERATING
+            self.active += 1
+
+        try:
+            if not x.messages:
+                raise ValueError("a request must contain at least one message")
+
+            prompt_ids = tokenizer.encode(
+                _format_chat_prompt(x.messages), add_special_tokens=False
+            ).ids
+            eos_token_id = tokenizer.token_to_id(_SMOLLM2_EOS)
+            if eos_token_id is None:
+                raise ValueError(f"tokenizer is missing SmolLM2 EOS {_SMOLLM2_EOS}")
+            if not prompt_ids:
+                raise ValueError("request messages produced no prompt tokens")
+
+            tokens = generate_tokens(
+                runtime_address,
+                prompt_ids,
+                uuid4().hex,
+                max_tokens=x.max_tokens,
+                eos_token_id=eos_token_id,
+                temperature=x.temperature,
+            )
+            decoder = DecodeStream(skip_special_tokens=True)
+            try:
+                with closing(tokens):
+                    for token in tokens:
+                        text = decoder.step(tokenizer, token)
+                        if text:
+                            yield text
+            except grpc.RpcError as error:
+                raise RequestFailed(f"runtime generation failed: {error}") from error
+        finally:
+            with self.request_lock:
+                self.active -= 1
+                if self.network_state == NetState.GENERATING:
+                    self.network_state = NetState.IDLE
+
     # Remaining methods are considered beyond POC scope and have not yet been implemented.
     def monitor_network(self) -> None:
-        """Query every node's health each HEALTH_INTERVAL."""
-        raise NotImplementedError
-
-    def serve_request(self, x: Request) -> Iterator[str]:
-        """Generate a response to x, yielding each token's text."""
+        """Query node health periodically."""
         raise NotImplementedError
 
     def unload_model(self) -> None:
