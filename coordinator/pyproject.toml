@@ -8,7 +8,7 @@ authors = [
 	{ name = "Jinwoo Hong", email = "<hongj54@mcmaster.ca>" },
 	{ name = "Matthew Nesbitt", email = "<nesbim2@mcmaster.ca>" },
 	{ name = "Gary Qin", email = "<qinz51@mcmaster.ca>" },
-	{ name = "Ethan Walsh", email = "<walse11@mcmaster.ca>" },
+	{ name = "Ethan Walsh", email = "<walshe11@mcmaster.ca>" },
 ]
 dependencies = [
     "gguf>=0.19.0",
