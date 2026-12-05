@@ -15,7 +15,7 @@ authors = [
 	"Jinwoo Hong <hongj54@mcmaster.ca>",
 	"Matthew Nesbitt <nesbim2@mcmaster.ca>",
 	"Gary Qin <qinz51@mcmaster.ca>",
-	"Ethan Walsh <walse11@mcmaster.ca>",
+	"Ethan Walsh <walshe11@mcmaster.ca>",
 ]
 
 [workspace.dependencies]
